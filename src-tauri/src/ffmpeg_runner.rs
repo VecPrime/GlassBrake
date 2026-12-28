@@ -203,22 +203,23 @@ fn data_url(path: &Path, mime: &str) -> Result<String, String> {
 }
 
 async fn extract_frame(app: &AppHandle, input: &str, time: f64, filter: &str, out: &Path) -> Result<(), String> {
-    let mut args = vec!["-hide_banner".into(), "-nostdin".into(), "-y".into(), "-loglevel".into(), "error".into()];
-    args.extend(["-ss".into(), format!("{time:.3}"), "-i".into(), input.to_string(), "-frames:v".into(), "1".into()]);
-    args.extend(["-vf".into(), filter.to_string(), "-q:v".into(), "3".into(), out.to_string_lossy().into_owned()]);
-    let result = app
-        .shell()
-        .sidecar("ffmpeg")
-        .map_err(|e| e.to_string())?
-        .args(args)
-        .output()
-        .await
-        .map_err(|e| e.to_string())?;
-    if result.status.success() && out.exists() {
-        Ok(())
-    } else {
-        Err(format!("Frame extraction failed: {}", String::from_utf8_lossy(&result.stderr).trim()))
+    let mut error = String::new();
+    // Decoding on the graphics card makes seeking big AV1 recordings much quicker. Cards that cannot
+    // decode the format make FFmpeg fail, so the processor gets a second go.
+    for hardware in [true, false] {
+        let mut args: Vec<String> = ["-hide_banner", "-nostdin", "-y", "-loglevel", "error"].map(String::from).to_vec();
+        if hardware {
+            args.extend(["-hwaccel".into(), "auto".into()]);
+        }
+        args.extend(["-ss".into(), format!("{time:.3}"), "-i".into(), input.to_string(), "-frames:v".into(), "1".into()]);
+        args.extend(["-vf".into(), filter.to_string(), "-q:v".into(), "3".into(), out.to_string_lossy().into_owned()]);
+        let result = app.shell().sidecar("ffmpeg").map_err(|e| e.to_string())?.args(args).output().await.map_err(|e| e.to_string())?;
+        if result.status.success() && out.exists() {
+            return Ok(());
+        }
+        error = String::from_utf8_lossy(&result.stderr).trim().to_string();
     }
+    Err(format!("Frame extraction failed: {error}"))
 }
 
 pub async fn thumbnail(app: &AppHandle, path: &str, time: f64, width: u32) -> Result<String, String> {
@@ -357,6 +358,61 @@ pub async fn preview(
         encoder: plan.encoder,
         warnings: plan.warnings,
     })
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct SpeedResult {
+    pub speed: &'static str,
+    /// Projected for the whole video.
+    pub seconds: f64,
+    pub bytes: u64,
+}
+
+/// Encodes the same stretch at every speed setting and projects each to the full length.
+pub async fn compare_speeds(
+    app: &AppHandle,
+    children: &Children,
+    caps: &HardwareCapabilities,
+    media: &MediaInfo,
+    job: &TranscodeJob,
+) -> Result<Vec<SpeedResult>, String> {
+    const SAMPLE: f64 = 15.0;
+    let Some(input) = job.inputs.first() else { return Err("No input".into()) };
+    let from = input.trim_start.unwrap_or(0.0).clamp(0.0, media.duration);
+    let to = input.trim_end.unwrap_or(media.duration).clamp(from, media.duration);
+    let start = from + ((to - from - SAMPLE) / 2.0).max(0.0);
+    let end = (start + SAMPLE).min(to);
+    let length = (end - start).max(0.1);
+    let mut results = Vec::new();
+    for speed in ["veryfast", "fast", "medium", "slow"] {
+        let dir = WorkDir::new()?;
+        let output = dir.0.join(format!("speed.{}", output_extension(&job.preset)));
+        let mut sample = job.clone();
+        sample.preset.speed = speed.into();
+        sample.inputs = vec![JobInput { path: input.path.clone(), trim_start: Some(start), trim_end: Some(end) }];
+        let mut zero_copy = true;
+        let (plan, took) = loop {
+            let ctx = PlanContext { caps, output: output.clone(), bitrate_scale: 1.0, budget_duration: Some(media.duration), allow_zero_copy: zero_copy };
+            let plan = build_plan(std::slice::from_ref(media), &sample, &ctx)?;
+            if let Some(w) = plan.blocking() {
+                return Err(w.message.clone());
+            }
+            let cancel = AtomicBool::new(false);
+            let run = JobRun { app, children, id: Uuid::new_v4(), cancel: &cancel, log: Mutex::default() };
+            let began = Instant::now();
+            match run.execute(&plan, &dir.0).await {
+                Ok(()) => break (plan, began.elapsed().as_secs_f64()),
+                Err(_) if zero_copy && plan.zero_copy => zero_copy = false,
+                Err(RunError::Failed(m)) => return Err(m),
+                Err(RunError::Cancelled) => return Err("Cancelled".into()),
+            }
+        };
+        let scale = (to - from) / length;
+        let measured = std::fs::metadata(&output).map_err(|e| e.to_string())?.len() as f64 * scale;
+        let ceiling = plan.ceiling_bytes.map_or(f64::MAX, |b| b as f64 / plan.duration.max(0.001) * (to - from));
+        results.push(SpeedResult { speed, seconds: took * scale, bytes: measured.min(ceiling) as u64 });
+    }
+    Ok(results)
 }
 
 /// Encodes a few seconds from around the video and scales the result up: a measured size, not a guess.

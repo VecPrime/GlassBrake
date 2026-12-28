@@ -1,11 +1,54 @@
 import { useState, type ReactNode } from 'react'
-import { ChevronDown, Flame, FolderOpen, Save, Subtitles, Trash2 } from 'lucide-react'
+import { ChevronDown, Flame, FolderOpen, Gauge, Loader2, Save, Subtitles, Trash2 } from 'lucide-react'
 import { Segmented, Switch } from './controls'
-import { pickFolder } from '../lib/api'
-import { time } from '../lib/format'
+import { api, pickFolder, toJob, type SpeedResult } from '../lib/api'
+import { sizeKey } from '../lib/sizes'
+import { bytes, time } from '../lib/format'
 import { PRESETS, SIZE_PILLS, SPEEDS } from '../lib/presets'
 import { editable, useStore } from '../lib/store'
 import type { PresetConfig, QueueItem, SubMode, TrackSettings } from '../lib/types'
+
+/** Encodes a short stretch at every speed, so the choice rests on this PC rather than a label. */
+function SpeedCheck() {
+  const items = useStore((s) => s.items)
+  const { editPreset } = useStore.getState()
+  const item = items.find((i) => i.selected) ?? items[0]
+  const [busy, setBusy] = useState(false)
+  const [found, setFound] = useState<{ key: string; results: SpeedResult[] } | null>(null)
+  if (!item || item.clips.length > 1 || item.preset.mode === 'remux') return null
+  const encoding = items.some((i) => i.status === 'running' || i.status === 'queued')
+  const { settings } = useStore.getState()
+  // Results describe one video with one set of settings; anything else would be misleading.
+  const key = sizeKey(toJob({ ...item, preset: { ...item.preset, speed: 'medium' } }, settings), item.clips[0].media.sizeBytes)
+  const run = async () => {
+    setBusy(true)
+    try {
+      setFound({ key, results: await api.compareSpeeds(toJob(item, useStore.getState().settings)) })
+    } catch (e) {
+      useStore.getState().set({ error: String(e) })
+    }
+    setBusy(false)
+  }
+  return (
+    <div className="mt-2">
+      <button className="btn w-full justify-center" disabled={busy || encoding} onClick={() => void run()}>
+        {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Gauge className="size-3.5" />}
+        {busy ? 'Trying all four…' : 'Compare speeds on this video'}
+      </button>
+      {found?.key === key && !busy && (
+        <div className="fade-in mt-2 flex flex-col gap-1">
+          {found.results.map((r) => (
+            <button key={r.speed} title="Use this speed" onClick={() => editPreset({ speed: r.speed as PresetConfig['speed'] })}
+              className={`btn !flex justify-between ${item.preset.speed === r.speed ? '!border-sky-400/70 !bg-sky-400/15' : ''}`}>
+              <span className="font-medium">{SPEEDS.find((s) => s.id === r.speed)?.label}</span>
+              <span className="text-slate-400">about {time(r.seconds)} · {bytes(r.bytes)}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
 
 const Section = ({ title, children, id }: { title: string; children: ReactNode; id?: string }) => (
   <section id={id} className="glass rise rounded-2xl p-3">
@@ -147,6 +190,7 @@ function Presets({ preset }: { preset: PresetConfig }) {
       {preset.mode !== 'remux' && preset.videoCodec !== 'prores' && (
         <Section title="Encoding speed">
           <Segmented value={preset.speed} onChange={(speed) => editPreset({ speed })} options={SPEEDS.map((s) => [s.id as PresetConfig['speed'], s.label] as const)} />
+          <SpeedCheck />
         </Section>
       )}
       {preset.mode === 'target' && (

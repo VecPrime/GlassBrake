@@ -23,6 +23,7 @@ A HandBrake-inspired transcoder and batch photo compressor for Windows.
 | 📱 **Shorts maker** | Lays a clip out as 9:16, with your facecam stacked over the gameplay. |
 | ✂️ **Multi-clip cutter** | Mark several moments in one recording and export each without re-encoding. Suggests the loud ones. |
 | 🖼️ **Frame to thumbnail** | Send any frame straight to Photo mode with the YouTube preset. |
+| 🏁 **Speed comparison** | Tries all four speed settings on your own video and shows the time and size of each. |
 | 🔬 **Quality check** | Compares a finished copy with the original. |
 | 🖱️ **Right-click convert** | "Convert for Premiere" on videos and folders in Explorer. |
 | 🎬 **Premiere Ready** | Point it at a folder and it queues only the videos Premiere Pro cannot open, as H.264. |

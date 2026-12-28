@@ -46,6 +46,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/ff"
           for name in ffmpeg ffprobe; do cp "src-tauri/binaries/$name-x86_64-pc-windows-msvc.exe" "$RUNNER_TEMP/ff/$name.exe"; done
+          cp src-tauri/binaries/dll/*.dll "$RUNNER_TEMP/ff/"
           export PATH="$(cygpath -u "$RUNNER_TEMP")/ff:$PATH"
           cd src-tauri && cargo test
       - name: Build a test installer
@@ -57,6 +58,34 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+
+      - name: Install it and check it works
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          $dir = Join-Path $env:LOCALAPPDATA 'GlassBrake'
+          Get-ChildItem $dir | Format-Table Name, Length
+          Set-Location $env:RUNNER_TEMP
+          & "$dir\ffmpeg.exe" -hide_banner -loglevel error -f lavfi -i testsrc2=s=640x360:d=2 -c:v libx264 -y a.mp4
+          if ($LASTEXITCODE) { throw 'The installed ffmpeg cannot encode' }
+          & "$dir\ffmpeg.exe" -hide_banner -loglevel error -hwaccel auto -i a.mp4 -i a.mp4 -lavfi libvmaf -f null -
+          if ($LASTEXITCODE) { throw 'The installed ffmpeg cannot score quality' }
+          & "$dir\ffprobe.exe" -v error -show_entries format=duration a.mp4
+          if ($LASTEXITCODE) { throw 'The installed ffprobe does not run' }
+          $app = Start-Process "$dir\glassbrake.exe" -PassThru
+          Start-Sleep 25
+          if ($app.HasExited) { throw 'GlassBrake closed by itself' }
+          $menu = 'HKCU:\Software\Classes\SystemFileAssociations\.mp4\shell\GlassBrake.Premiere\command'
+          if (-not (Test-Path $menu)) { throw 'The Explorer menu entry was not created' }
+          Get-ItemPropertyValue $menu '(default)'
+          # A second launch must hand its file to the window already open.
+          Copy-Item a.mp4 b.mkv
+          & "$dir\ffmpeg.exe" -hide_banner -loglevel error -f lavfi -i testsrc2=s=320x180:d=2 -c:v libsvtav1 -y "$env:RUNNER_TEMP\sent.mp4"
+          Start-Process "$dir\glassbrake.exe" -ArgumentList '--premiere', "`"$env:RUNNER_TEMP\sent.mp4`""
+          for ($i = 0; $i -lt 60 -and -not (Test-Path sent_glassbrake.mp4); $i++) { Start-Sleep 2 }
+          if (-not (Test-Path sent_glassbrake.mp4)) { throw 'Right-click convert produced no file' }
+          Get-Process glassbrake | Stop-Process
 
       - uses: actions/upload-artifact@v7
         with:

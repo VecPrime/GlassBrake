@@ -17,13 +17,27 @@ export const toJob = (item: QueueItem, o: JobOptions) => ({
   nameTemplate: (item.part && !item.short ? '{name}_clip' : o.nameTemplate) || null,
 })
 type Job = ReturnType<typeof toJob>
+export interface SpeedResult { speed: string; seconds: number; bytes: number }
+const frames = new Map<string, Promise<string>>()
 
 export const api = {
   probeFiles: (paths: string[]) => invoke<MediaInfo[]>('probe_files', { paths }),
   detectEncoders: (rescan = false) => invoke<Capabilities>('detect_encoders', { rescan }),
   analyzeJob: (job: Job) => invoke<Analysis>('analyze_job', { job }),
   measure: (job: Job) => invoke<number>('measure_job', { job }),
-  thumbnail: (path: string, time: number, width = 240) => invoke<string>('thumbnail', { path, time, width }),
+  thumbnail: (path: string, time: number, width = 240) => {
+    // Going back to a frame already seen should not decode it again.
+    const key = `${path}|${time.toFixed(2)}|${width}`
+    let frame = frames.get(key)
+    if (!frame) {
+      frame = invoke<string>('thumbnail', { path, time, width })
+      frames.set(key, frame)
+      frame.catch(() => frames.delete(key))
+      if (frames.size > 150) frames.delete(frames.keys().next().value!)
+    }
+    return frame
+  },
+  compareSpeeds: (job: Job) => invoke<SpeedResult[]>('compare_speeds', { job }),
   startQueue: (jobs: Job[], concurrency: number) => invoke<void>('start_queue', { jobs, concurrency }),
   setConcurrency: (concurrency: number) => invoke<void>('set_concurrency', { concurrency }),
   setPaused: (paused: boolean) => invoke<void>('set_paused', { paused }),

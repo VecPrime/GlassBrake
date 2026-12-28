@@ -191,6 +191,15 @@ fn take_convert_paths(state: State<'_, AppState>) -> Vec<String> {
 }
 
 #[tauri::command]
+async fn compare_speeds(app: AppHandle, state: State<'_, AppState>, mut job: TranscodeJob) -> Result<Vec<ffmpeg_runner::SpeedResult>, String> {
+    let input = job.inputs.first().ok_or("No input")?.path.clone();
+    let media = ffprobe::probe_one(&app, &state.probes, &input).await?;
+    let caps = state.capabilities(&app).await?;
+    state.auto_crop(&app, &media, &mut job.preset).await;
+    ffmpeg_runner::compare_speeds(&app, &state.queue.children, &caps, &media, &job).await
+}
+
+#[tauri::command]
 async fn thumbnail(app: AppHandle, path: String, time: f64, width: u32) -> Result<String, String> {
     ffmpeg_runner::thumbnail(&app, &path, time, width).await
 }
@@ -337,7 +346,8 @@ pub fn run() {
             power_action, force_quit, check_update, install_update, photo_cmds::sort_paths, photo_cmds::scan_photos,
             photo_cmds::photo_thumbnail, photo_cmds::plan_photos, photo_cmds::process_photo, photo_cmds::preview_photo,
             find_converted, free_space, existing_files, reorder_queue, notify_user, measure_job,
-            highlights, save_frame, quality_score, set_explorer_menu, take_convert_paths
+            highlights, save_frame, quality_score, set_explorer_menu, take_convert_paths,
+            compare_speeds
         ])
         .run(tauri::generate_context!())
         .expect("error while running GlassBrake");

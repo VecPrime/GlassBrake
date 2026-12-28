@@ -16,6 +16,7 @@ import LogModal from './components/LogModal'
 import { useRipple } from './lib/appearance'
 import UpdateBanner from './components/UpdateBanner'
 import PreviewModal from './components/PreviewModal'
+import { knownSize, rememberSize, sizeKey } from './lib/sizes'
 import Studio from './components/Studio'
 import { listen } from '@tauri-apps/api/event'
 import { CloseDialog, PowerDialog } from './components/Dialogs'
@@ -58,16 +59,26 @@ function useMeasurement() {
   const [turn, setTurn] = useState(0)
   const busy = useRef(false)
   useEffect(() => {
-    if (busy.current || mode !== 'video' || items.some((i) => i.status === 'running' || i.status === 'queued')) return
-    const item = items.find((i) => i.status === 'idle' && i.included && i.preset.mode === 'quality' && i.analysis && !i.analysis.measured
+    if (mode !== 'video') return
+    const { settings, update } = useStore.getState()
+    const waiting = items.filter((i) => i.status === 'idle' && i.included && i.preset.mode === 'quality' && i.analysis && !i.analysis.measured
       && !i.analysis.warnings.some((w) => w.blocking))
+    const keyOf = (i: (typeof items)[number]) => sizeKey(toJob(i, settings), i.clips.reduce((n, c) => n + c.media.sizeBytes, 0))
+    // Sizes measured before are filled in at once, even while something is encoding.
+    for (const i of waiting) {
+      const known = knownSize(keyOf(i))
+      if (known !== undefined) return update(i.id, { analysis: { ...i.analysis!, estimatedBytes: known, measured: true, rough: false } })
+    }
+    if (busy.current || items.some((i) => i.status === 'running' || i.status === 'queued')) return
+    const item = waiting[0]
     if (!item) return
     busy.current = true
-    const { settings } = useStore.getState()
+    const key = keyOf(item)
     void api.measure(toJob(item, settings))
       .catch(() => null)
       .then((bytes) => {
         busy.current = false
+        if (bytes !== null) rememberSize(key, bytes)
         const now = useStore.getState().items.find((i) => i.id === item.id)
         // Settings may have changed while the sample was encoding.
         if (now?.analysis === item.analysis) {
