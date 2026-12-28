@@ -7,6 +7,11 @@ import BottomBar from './components/BottomBar'
 import Splash from './components/Splash'
 import Backdrop from './components/Backdrop'
 import SettingsModal from './components/SettingsModal'
+import PhotoQueue from './photo/PhotoQueue'
+import PhotoInspector from './photo/PhotoInspector'
+import PhotoBottomBar from './photo/PhotoBottomBar'
+import PhotoPreview from './photo/PhotoPreview'
+import { addAny } from './lib/drop'
 import LogModal from './components/LogModal'
 import { useRipple } from './lib/appearance'
 import UpdateBanner from './components/UpdateBanner'
@@ -44,6 +49,7 @@ export default function App() {
   const [dragging, setDragging] = useState(false)
   useAnalysis()
   useRipple()
+  const mode = useStore((s) => s.settings.mode)
   const booted = useStore((s) => s.booted)
   const animations = useStore((s) => s.settings.animations)
   useEffect(() => void (document.documentElement.dataset.motion = animations ? 'on' : 'off'), [animations])
@@ -58,7 +64,7 @@ export default function App() {
       if (payload.type === 'leave') setDragging(false)
       if (payload.type === 'drop') {
         setDragging(false)
-        void useStore.getState().addPaths(payload.paths)
+        void addAny(payload.paths)
       }
     })
     return () => {
@@ -75,14 +81,16 @@ export default function App() {
         <>
           <div className="enter-top relative z-20"><TopBar /></div>
           <UpdateBanner />
-          <div className="flex min-h-0 flex-1 gap-3">
-            <div className="enter-left flex min-w-0 flex-1 flex-col"><Queue dragging={dragging} /></div>
-            <div className="enter-right flex min-h-0"><Inspector /></div>
+          {/* Keyed by mode so switching replays the entrance. */}
+          <div key={mode} className="flex min-h-0 flex-1 gap-3">
+            <div className="enter-left flex min-h-0 min-w-0 flex-1 flex-col">{mode === 'photo' ? <PhotoQueue dragging={dragging} /> : <Queue dragging={dragging} />}</div>
+            <div className="enter-right flex min-h-0">{mode === 'photo' ? <PhotoInspector /> : <Inspector />}</div>
           </div>
-          <div className="enter-bottom"><BottomBar /></div>
+          <div className="enter-bottom">{mode === 'photo' ? <PhotoBottomBar /> : <BottomBar />}</div>
         </>
       )}
       <PreviewModal />
+      <PhotoPreview />
       <CloseDialog />
       <PowerDialog />
       <SettingsModal />

@@ -13,14 +13,14 @@ const base: PresetConfig = {
 }
 
 export const PRESETS: { name: string; hint: string; config: PresetConfig }[] = [
-  { name: 'Remux (Zero Loss)', hint: 'Container swap only', config: { ...base, id: 'remux', mode: 'remux', videoCodec: 'copy', audioMode: 'copy' } },
+  { name: 'Remux (Zero Loss)', hint: 'No conversion, same codec', config: { ...base, id: 'remux', mode: 'remux', videoCodec: 'copy', audioMode: 'copy' } },
   { name: 'Archive', hint: 'Near-lossless H.265', config: { ...base, id: 'archive', crf: 18, speed: 'slow', container: 'mkv', pixelFormat: 'yuv420p10le' } },
   { name: 'Balanced', hint: 'Best size to quality', config: base },
   { name: 'Tiny File', hint: 'Aggressive, 720p max', config: { ...base, id: 'tiny', crf: 30, maxHeight: 720, audioMode: 'aac', audioBitrateKbps: 128 } },
   { name: 'Discord 10MB', hint: 'Auto target size', config: { ...base, id: 'discord10', mode: 'target', videoCodec: 'h264', targetSizeMb: 10 } },
   { name: 'Discord 25MB', hint: 'Auto target size', config: { ...base, id: 'discord25', mode: 'target', videoCodec: 'h264', targetSizeMb: 25 } },
   { name: 'Creator / Edit', hint: 'All-intra, fast seek', config: { ...base, id: 'creator', videoCodec: 'h264', container: 'mov', crf: 16, speed: 'fast', allIntra: true, } },
-  { name: 'Dkay', hint: 'H.264 CQ 20, 60 fps', config: { ...base, id: 'dkay', videoCodec: 'h264', crf: 20, speed: 'slow', fps: 60, constantFps: true } },
+  { name: 'Dkay', hint: 'H.264, works in Premiere', config: { ...base, id: 'dkay', videoCodec: 'h264', crf: 20, speed: 'slow', fps: 60, constantFps: true } },
   { name: 'Target Size', hint: 'Pick any MB', config: { ...base, id: 'target', mode: 'target', videoCodec: 'h264', targetSizeMb: 50 } },
 ]
 

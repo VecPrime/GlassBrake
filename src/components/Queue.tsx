@@ -1,8 +1,9 @@
 import Filmstrip from './Filmstrip'
+import { addAny } from '../lib/drop'
 import { AlertTriangle, CheckCircle2, FileText, Film, FolderOpen, FolderPlus, Layers, Loader2, Plus, Scissors, SplitSquareHorizontal, Upload, X } from 'lucide-react'
 import { api, pickFiles, pickFolder } from '../lib/api'
 import { bytes, change, time } from '../lib/format'
-import { presetName } from '../lib/presets'
+import { presetById, presetName } from '../lib/presets'
 import { cancelOne, editable, useStore } from '../lib/store'
 import type { Bloat, QueueItem } from '../lib/types'
 
@@ -30,6 +31,8 @@ function Card({ item }: { item: QueueItem }) {
   const source = item.clips.reduce((n, c) => n + c.media.sizeBytes, 0)
   const output = item.result?.outputBytes ?? item.analysis?.estimatedBytes
   const running = item.status === 'running'
+  // Copying keeps the codec, which is easy to mistake for a conversion.
+  const staysCodec = item.preset.mode === 'remux' && ['av1', 'vp9'].includes(media.videoCodec)
   const trimmed = item.clips.some((c) => c.trimStart !== null || c.trimEnd !== null)
   const p = item.progress
 
@@ -90,6 +93,16 @@ function Card({ item }: { item: QueueItem }) {
             {item.result?.note && <span className="text-amber-300"> · {item.result.note}</span>}
           </p>
         )}
+        {staysCodec && !running && item.status !== 'queued' && (
+          <p className="mt-1 flex flex-wrap items-center gap-1.5 text-amber-300">
+            <AlertTriangle className="size-3 shrink-0" />
+            <span>{item.status === 'done' ? 'Copied, not converted: this file is still' : 'Copy only: the video stays'} {media.videoCodec.toUpperCase()}. Some editors, including Premiere Pro, may not open it.</span>
+            <button className="btn !py-0.5" onClick={(e) => {
+              e.stopPropagation()
+              update(item.id, { preset: presetById('dkay'), status: 'idle', included: true, result: undefined, error: undefined, log: undefined, progress: undefined, analysis: undefined, analysisError: undefined })
+            }}>Convert to H.264 instead</button>
+          </p>
+        )}
         {(item.error || item.analysisError) && <p className="mt-1 whitespace-pre-wrap text-rose-300 select-text">{item.error ?? item.analysisError}</p>}
         {editable(item) && item.analysis?.warnings.map((w) => (
           <p key={w.code} className={`mt-1 flex items-start gap-1 ${w.blocking ? 'text-amber-300' : 'text-slate-400'}`}>
@@ -132,7 +145,7 @@ export default function Queue({ dragging }: { dragging: boolean }) {
   const addFiles = async () => addPaths(await pickFiles())
   const addFolder = async () => {
     const folder = await pickFolder()
-    if (folder) await addPaths([folder])
+    if (folder) await addAny([folder])
   }
   const selected = items.filter((i) => i.selected && editable(i)).length
   const filtered = items.some((i) => !i.included)
@@ -140,7 +153,7 @@ export default function Queue({ dragging }: { dragging: boolean }) {
     useStore.setState({ items: items.map((i) => ({ ...i, included: i.clips.length === 1 && i.clips[0].media.bloat === 'bloated' })) })
 
   return (
-    <main className={`flex min-w-0 flex-1 flex-col gap-2 rounded-2xl ${dragging ? 'ring-2 ring-sky-400/70' : ''}`}>
+    <main className={`flex min-h-0 min-w-0 flex-1 flex-col gap-2 rounded-2xl ${dragging ? 'ring-2 ring-sky-400/70' : ''}`}>
       {error && (
         <div className="flex items-start justify-between gap-2 rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-rose-200">
           <span className="select-text">{error}</span>

@@ -2,6 +2,8 @@ pub mod encoders;
 pub mod ffmpeg_runner;
 pub mod ffprobe;
 pub mod models;
+pub mod photo;
+mod photo_cmds;
 pub mod plan;
 pub mod queue;
 pub mod system;
@@ -15,6 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 #[derive(Default)]
 pub struct AppState {
     pub queue: queue::Queue,
+    photos_active: std::sync::atomic::AtomicUsize,
     pub probes: Arc<ffprobe::ProbeCache>,
     caps: tokio::sync::Mutex<Option<HardwareCapabilities>>,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
@@ -24,6 +27,11 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// True while anything is being written, video or photo.
+    pub fn busy(&self) -> bool {
+        self.queue.busy() || self.photos_active.load(std::sync::atomic::Ordering::SeqCst) > 0
+    }
+
     /// Fills in the crop when the preset asks for automatic cropping.
     pub async fn auto_crop(&self, app: &AppHandle, media: &MediaInfo, preset: &mut PresetConfig) {
         if !preset.auto_crop || preset.mode == Mode::Remux {
@@ -175,7 +183,7 @@ async fn check_update(app: AppHandle, state: State<'_, AppState>) -> Result<Opti
 
 #[tauri::command]
 async fn install_update(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    if state.queue.busy() {
+    if state.busy() {
         return Err("Finish or cancel the running encodes first.".into());
     }
     updates::install(&app, &state.update).await
@@ -185,8 +193,9 @@ async fn stop_everything(app: &AppHandle) {
     let state = app.state::<AppState>();
     state.queue.cancel_all(app);
     // Give jobs a moment to kill FFmpeg and remove their partial files.
+    // Photo writes are short and go through a temporary file, so waiting is enough.
     for _ in 0..50 {
-        if !state.queue.busy() {
+        if !state.busy() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -218,7 +227,7 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.state::<AppState>().queue.busy() {
+                if window.state::<AppState>().busy() {
                     api.prevent_close();
                     let _ = window.emit("app:close-requested", ());
                 }
@@ -227,7 +236,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             probe_files, scan_folder, detect_encoders, analyze_job, thumbnail, start_queue, set_concurrency,
             set_paused, cancel_job, cancel_all, generate_preview, toggle_watch_folder, reveal_path,
-            power_action, force_quit, check_update, install_update
+            power_action, force_quit, check_update, install_update, photo_cmds::sort_paths, photo_cmds::scan_photos,
+            photo_cmds::photo_thumbnail, photo_cmds::plan_photos, photo_cmds::process_photo, photo_cmds::preview_photo
         ])
         .run(tauri::generate_context!())
         .expect("error while running GlassBrake");

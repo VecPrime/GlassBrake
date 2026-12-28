@@ -182,8 +182,19 @@ function Video({ preset }: { preset: PresetConfig }) {
       <Section title="Video">
         <div className="grid grid-cols-2 gap-2">
           <Field label="Container"><Select preset={preset} name="container" options={[['mp4', 'MP4'], ['mkv', 'MKV'], ['mov', 'MOV']]} /></Field>
+          <Field label="Video codec">
+            {/* Always shown: picking a codec while on Remux switches to converting. */}
+            <select className="field" value={encoding ? codec : 'copy'} onChange={(e) => editPreset(e.target.value === 'copy'
+              ? { mode: 'remux', videoCodec: 'copy' }
+              : { videoCodec: e.target.value as PresetConfig['videoCodec'], mode: preset.mode === 'remux' ? 'quality' : preset.mode, audioMode: preset.audioMode === 'copy' ? 'auto' : preset.audioMode })}>
+              <option value="copy">Copy (no conversion)</option>
+              <option value="h264">H.264</option>
+              <option value="hevc">H.265</option>
+              <option value="av1">AV1</option>
+              <option value="prores">ProRes HQ</option>
+            </select>
+          </Field>
           {encoding && <>
-            <Field label="Video codec"><Select preset={preset} name="videoCodec" options={[['h264', 'H.264'], ['hevc', 'H.265'], ['av1', 'AV1'], ['prores', 'ProRes HQ']]} /></Field>
             <Field label="Frame rate"><Select preset={preset} name="fps" options={[[null, 'Same as source'], [120, '120'], [60, '60'], [30, '30'], [24, '24']]} /></Field>
             <Field label="Frame timing"><Select preset={preset} name="constantFps" options={[[false, 'Peak (cap only)'], [true, 'Constant']]} /></Field>
             <Field label="Pixel format"><Select preset={preset} name="pixelFormat" options={[['yuv420p', '8-bit 4:2:0'], ['yuv420p10le', '10-bit 4:2:0']]} /></Field>

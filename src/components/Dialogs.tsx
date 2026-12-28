@@ -8,8 +8,8 @@ export function CloseDialog() {
   if (!closeAsked) return null
   return (
     <Modal>
-      <h2 className="text-base font-semibold">Encodes are still running</h2>
-      <p className="mt-2 text-slate-300">Quitting cancels them and removes the unfinished output files. Your originals are not touched.</p>
+      <h2 className="text-base font-semibold">Work is still running</h2>
+      <p className="mt-2 text-slate-300">Quitting stops it and removes unfinished output files. Unfinished originals are not touched.</p>
       <div className="mt-4 flex justify-end gap-2">
         <button className="btn" onClick={() => set({ closeAsked: false })}>Keep encoding</button>
         <button className="btn !bg-rose-600/70" onClick={() => void api.forceQuit()}>Cancel jobs and quit</button>

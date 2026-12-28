@@ -1,6 +1,6 @@
 [package]
 name = "glassbrake"
-version = "0.3.0"
+version = "0.4.0"
 description = "HandBrake-inspired video transcoder"
 edition = "2021"
 rust-version = "1.92"
@@ -26,8 +26,24 @@ uuid = { version = "1", features = ["v4", "serde"] }
 trash = "5.4.2"
 notify = "8"
 base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "tiff", "gif"] }
+mozjpeg = { version = "0.10", default-features = false }
+webp = { version = "0.3", default-features = false }
+ravif = { version = "0.11", default-features = false }
+oxipng = { version = "9", default-features = false }
+fast_image_resize = "5"
+img-parts = "0.3"
+lcms2 = "6"
+blake3 = "1"
+color_quant = "1"
+rgb = "0.8"
+png = "0.17"
 
 [profile.release]
 codegen-units = 1
 lto = true
 strip = true
+
+# Image codecs are unusably slow unoptimised.
+[profile.dev.package."*"]
+opt-level = 3

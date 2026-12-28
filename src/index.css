@@ -97,6 +97,12 @@ input[type="checkbox"] { accent-color: #60a5fa; }
 [data-motion="off"] *, [data-motion="off"] *::before, [data-motion="off"] *::after { animation: none !important; transition: none !important; }
 [data-motion="off"] .draw { stroke-dashoffset: 0; }
 
+/* Queue cards keep their height; the list scrolls instead. */
+main > ul > li { flex-shrink: 0; }
+
+/* Long photo lists only render what is on screen. */
+.lazy { content-visibility: auto; contain-intrinsic-size: auto 90px; }
+
 /* Entrance after the loading screen */
 .enter-top { animation: from-top 0.7s cubic-bezier(0.16, 1, 0.3, 1) backwards; }
 .enter-left { animation: from-left 0.8s 0.12s cubic-bezier(0.16, 1, 0.3, 1) backwards; }

@@ -5,6 +5,7 @@ import { complete, presetById, type SavedPreset } from './presets'
 import type { Capabilities, MediaInfo, PostAction, PresetConfig, Progress, QueueItem, Result } from './types'
 
 interface Settings {
+  mode: 'video' | 'photo'
   engine: 'gpu' | 'cpu'
   animations: boolean
   nameTemplate: string
@@ -23,7 +24,7 @@ interface Settings {
 
 const SETTINGS_KEY = 'glassbrake.settings'
 const defaults: Settings = {
-  engine: 'gpu', animations: true, nameTemplate: '', theme: 'dark', background: { dark: '#080b14', light: '#e9eef8' }, dim: 55,
+  mode: 'video', engine: 'gpu', animations: true, nameTemplate: '', theme: 'dark', background: { dark: '#080b14', light: '#e9eef8' }, dim: 55,
   customPresets: [],
   concurrency: 1, outputDir: null, replaceOriginal: false, preset: presetById('balanced'),
   watchFolder: null, watchPreset: 'balanced',
@@ -162,7 +163,10 @@ export const useStore = create<State>((set, get) => ({
     const items = get().items
     const selected = items.filter((i) => i.selected)
     // Finished items are only touched when explicitly selected, so they never silently re-run.
-    return (selected.length ? selected : items.filter((i) => i.status !== 'done')).filter(editable)
+    if (selected.length) return selected.filter(editable)
+    const unfinished = items.filter((i) => i.status !== 'done')
+    // When everything is finished, a new choice means "do it again this way".
+    return (unfinished.length ? unfinished : items.filter((i) => !i.result?.replaced)).filter(editable)
   },
 
   edit: (patch) => {

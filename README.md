@@ -4,8 +4,8 @@
 
 # GlassBrake
 
-**Shrink videos fast, with a glass interface.**
-A HandBrake-inspired transcoder and batch compressor for Windows.
+**Shrink videos and photos fast, with a glass interface.**
+A HandBrake-inspired transcoder and batch photo compressor for Windows.
 
 [![Latest release](https://img.shields.io/github/v/release/VecPrime/GlassBrake?style=for-the-badge&color=38bdf8&label=download)](https://github.com/VecPrime/GlassBrake/releases/latest)
 [![Build](https://img.shields.io/github/actions/workflow/status/VecPrime/GlassBrake/build.yml?branch=main&style=for-the-badge)](https://github.com/VecPrime/GlassBrake/actions)
@@ -30,6 +30,22 @@ A HandBrake-inspired transcoder and batch compressor for Windows.
 | 👀 **Watch folder** | Drop a video in and it encodes itself. |
 | 🎨 **Make it yours** | Light and dark modes, any background colour, or a picture or GIF. |
 | 🔄 **Auto-update** | New versions are offered inside the app. |
+
+## Photo mode
+
+Switch to **Photos** in the top bar, or just drop images on the window.
+
+| | |
+|---|---|
+| 🗂️ **Folder audit** | Scans subfolders, flags oversized and heavy files, and shows what you could recover before you start. |
+| 🧠 **Smart skip** | Leaves alone images that are already optimized, heavily compressed, barely shrinkable or exact copies. Override any of them. |
+| 📐 **Platform presets** | YouTube thumbnail and banner, Shorts / Reels / TikTok cover, Instagram, X / Discord and web. |
+| 🎚️ **Quality or size** | A 1 to 100 slider, lossless, or a size limit it searches to fit. |
+| 🖼️ **Formats** | Reads JPEG, PNG, WebP, AVIF, BMP and TIFF. Writes JPEG, PNG, WebP and AVIF. |
+| 🔍 **Safe-zone preview** | Zoom and pan the A/B split with YouTube and Shorts guides, plus a phone-size view. Guides are never saved. |
+| 🔒 **Privacy** | Strips EXIF and GPS by default while keeping the colour profile. |
+
+<div align="center"><img src="docs/photos.png" width="900" alt="Photo mode after compressing a folder"></div>
 
 ## Install
 
@@ -61,6 +77,10 @@ FFmpeg is included. There is nothing else to install.
 | Merge | Stream copy when clips match, otherwise re-encoded to the first clip's size. No subtitles. |
 | Preview | Does not show burned-in subtitles. Not available for merged items. |
 | HDR | Kept in 10-bit for H.265 and AV1. There is no HDR to SDR tone mapping. |
+| Photo estimates | Marked with `~` and approximate, especially for PNG. The finished size is exact. |
+| PNG | Lossless at quality 80 and above. Below that it is reduced to 256 colours. |
+| Replacing photos | Only when smaller. The original goes to the Recycle Bin, with an optional copy in `_originals`. |
+| AVIF | Slow to encode, and carries no "already optimized" tag. |
 
 <details>
 <summary><b>For developers</b></summary>
@@ -82,13 +102,14 @@ src-tauri/src/
   encoders.rs        GPU detection
   ffprobe.rs         probing, folder scan, bloat score
   watcher.rs         watch folder
+  photo.rs           image scan, encode, skip rules, safe replace
 ```
 
 Tests: `cargo test` in `src-tauri/` (needs `ffmpeg` and `ffprobe` on PATH).
 
 **Releasing**
 
-1. Set the new version in `package.json`.
+1. Set the new version in `package.json` and `src-tauri/Cargo.toml`.
 2. Publish a GitHub release with a matching new tag, such as `v0.2.0`. The workflow builds, signs and attaches the installer.
 
 The `TAURI_SIGNING_PRIVATE_KEY` repository secret must hold the updater's private key.
