@@ -265,6 +265,7 @@ async fn run_job(
         output_path: target.to_string_lossy().into_owned(),
         output_bytes,
         source_bytes,
+        output_codec: check.video_codec.clone(),
         replaced: false,
         note: fallback,
         log: log.lock().unwrap().clone(),

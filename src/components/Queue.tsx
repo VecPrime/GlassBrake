@@ -2,7 +2,7 @@ import Filmstrip from './Filmstrip'
 import { addAny } from '../lib/drop'
 import { AlertTriangle, CheckCircle2, FileText, Film, FolderOpen, FolderPlus, Layers, Loader2, Plus, Scissors, SplitSquareHorizontal, Upload, X } from 'lucide-react'
 import { api, pickFiles, pickFolder } from '../lib/api'
-import { bytes, change, time } from '../lib/format'
+import { bytes, change, time, codecName } from '../lib/format'
 import { presetById, presetName } from '../lib/presets'
 import { cancelOne, editable, useStore } from '../lib/store'
 import type { Bloat, QueueItem } from '../lib/types'
@@ -33,6 +33,8 @@ function Card({ item }: { item: QueueItem }) {
   const running = item.status === 'running'
   // Copying keeps the codec, which is easy to mistake for a conversion.
   const staysCodec = item.preset.mode === 'remux' && ['av1', 'vp9'].includes(media.videoCodec)
+  // Null means the video is copied as it is.
+  const outputCodec = item.preset.mode === 'remux' ? null : (item.result?.outputCodec ?? item.preset.videoCodec)
   const trimmed = item.clips.some((c) => c.trimStart !== null || c.trimEnd !== null)
   const p = item.progress
 
@@ -61,7 +63,13 @@ function Card({ item }: { item: QueueItem }) {
         </div>
         <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-400">
           <span className="rounded-md bg-white/7 px-1.5">{media.width}×{media.height} · {Math.round(media.fps)} fps</span>
-          <span>{media.videoCodec}</span>
+          {outputCodec === null ? (
+            <span>{codecName(media.videoCodec)} · kept</span>
+          ) : (
+            <span className="rounded-md bg-sky-500/15 px-1.5 text-sky-300" title={item.result ? 'Read back from the finished file' : 'What the file will be converted to'}>
+              {codecName(media.videoCodec)} → {codecName(outputCodec)}
+            </span>
+          )}
           <span>{time(item.clips.reduce((n, c) => n + ((c.trimEnd ?? c.media.duration) - (c.trimStart ?? 0)), 0))}</span>
           <span>{presetName(item.preset.id, useStore.getState().settings.customPresets)}</span>
           {item.analysis && editable(item) && <EncoderTag encoder={item.analysis.encoder} />}

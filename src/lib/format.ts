@@ -18,3 +18,6 @@ export const change = (from: number, to: number) => {
   const pct = Math.round((to / from - 1) * 100)
   return `${pct > 0 ? '+' : ''}${pct}%`
 }
+
+const CODECS: Record<string, string> = { h264: 'H.264', hevc: 'H.265', av1: 'AV1', vp9: 'VP9', prores: 'ProRes', mpeg4: 'MPEG-4', mpeg2video: 'MPEG-2' }
+export const codecName = (codec: string) => CODECS[codec] ?? codec.toUpperCase()

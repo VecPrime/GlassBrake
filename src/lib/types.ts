@@ -63,8 +63,9 @@ export interface Clip { media: MediaInfo; trimStart: number | null; trimEnd: num
 
 export interface Warning { code: string; message: string; blocking: boolean }
 export interface Analysis { estimatedBytes: number; sourceBytes: number; duration: number; encoder: string; warnings: Warning[] }
-export interface Progress { percent: number; fps: number; speed: number; etaSeconds: number | null; outputBytes: number; currentPass: number; totalPasses: number; encoder: string }
-export interface Result { outputPath: string; outputBytes: number; sourceBytes: number; replaced: boolean; note: string | null; log: string }
+export interface Progress { percent: number; fps: number; speed: number; etaSeconds: number | null
+  outputBytes: number; currentPass: number; totalPasses: number; encoder: string }
+export interface Result { outputPath: string; outputBytes: number; outputCodec: string; sourceBytes: number; replaced: boolean; note: string | null; log: string }
 
 export type Status = 'idle' | 'queued' | 'running' | 'done' | 'error' | 'cancelled'
 

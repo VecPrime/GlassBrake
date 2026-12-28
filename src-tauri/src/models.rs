@@ -293,6 +293,8 @@ pub struct ProgressEvent {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompleteEvent {
+    /// What the finished file actually holds, read back from it.
+    pub output_codec: String,
     pub job_id: String,
     pub output_path: String,
     pub output_bytes: u64,
