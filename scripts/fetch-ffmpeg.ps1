@@ -9,7 +9,9 @@ try {
     $zip = Join-Path $tmp 'ffmpeg.zip'
     Write-Host 'Downloading FFmpeg (GPL build from github.com/BtbN/FFmpeg-Builds)...'
     Invoke-WebRequest 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip' -OutFile $zip
-    Expand-Archive $zip -DestinationPath $tmp
+    # Windows' own tar reads zips. Expand-Archive breaks when PowerShell 5 is started from PowerShell 7.
+    & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $tmp
+    if ($LASTEXITCODE -ne 0) { throw 'Could not unpack the FFmpeg download' }
     foreach ($name in 'ffmpeg', 'ffprobe') {
         $exe = Get-ChildItem $tmp -Recurse -Filter "$name.exe" | Select-Object -First 1
         Copy-Item $exe.FullName (Join-Path $bin "$name-x86_64-pc-windows-msvc.exe") -Force
