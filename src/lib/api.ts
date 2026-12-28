@@ -2,22 +2,25 @@ import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import type { Analysis, Capabilities, MediaInfo, PresetConfig, PreviewResult, QueueItem } from './types'
 
-export const toJob = (item: QueueItem, outputDir: string | null, replaceOriginal: boolean) => ({
+export interface JobOptions { engine: 'gpu' | 'cpu'; outputDir: string | null; replaceOriginal: boolean; nameTemplate: string }
+
+export const toJob = (item: QueueItem, o: JobOptions) => ({
   id: item.id,
   inputs: item.clips.map((c) => ({ path: c.media.path, trimStart: c.trimStart, trimEnd: c.trimEnd })),
-  preset: item.preset,
+  preset: { ...item.preset, useHardware: o.engine === 'gpu' },
   audioTracks: item.audioTracks,
   subtitles: item.subtitles,
-  outputDir,
-  replaceOriginal,
+  outputDir: o.outputDir,
+  replaceOriginal: o.replaceOriginal,
+  nameTemplate: o.nameTemplate || null,
 })
 type Job = ReturnType<typeof toJob>
 
 export const api = {
   probeFiles: (paths: string[]) => invoke<MediaInfo[]>('probe_files', { paths }),
-  detectEncoders: () => invoke<Capabilities>('detect_encoders'),
+  detectEncoders: (rescan = false) => invoke<Capabilities>('detect_encoders', { rescan }),
   analyzeJob: (job: Job) => invoke<Analysis>('analyze_job', { job }),
-  thumbnail: (path: string, time: number) => invoke<string>('thumbnail', { path, time }),
+  thumbnail: (path: string, time: number, width = 240) => invoke<string>('thumbnail', { path, time, width }),
   startQueue: (jobs: Job[], concurrency: number) => invoke<void>('start_queue', { jobs, concurrency }),
   setConcurrency: (concurrency: number) => invoke<void>('set_concurrency', { concurrency }),
   setPaused: (paused: boolean) => invoke<void>('set_paused', { paused }),

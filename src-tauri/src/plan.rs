@@ -20,6 +20,8 @@ pub struct Plan {
     pub estimated_bytes: u64,
     pub encoder: String,
     pub hardware: bool,
+    /// Frames stay on the GPU from decode to encode.
+    pub zero_copy: bool,
     pub warnings: Vec<PlanWarning>,
 }
 
@@ -37,6 +39,8 @@ pub struct PlanContext<'a> {
     pub bitrate_scale: f64,
     /// Full duration to budget bits against when encoding only a preview sample.
     pub budget_duration: Option<f64>,
+    /// Off after a zero-copy attempt failed (unsupported source for the GPU decoder).
+    pub allow_zero_copy: bool,
 }
 
 /// Decimal megabytes, so "10 MB" is safely under a 10 MiB upload limit too.
@@ -110,7 +114,7 @@ pub fn clips_compatible(media: &[MediaInfo]) -> bool {
 
 fn pick_encoder(codec: &str, use_hw: bool, caps: &HardwareCapabilities) -> (String, bool) {
     if use_hw {
-        for vendor in ["nvenc", "qsv", "amf"] {
+        for vendor in ["nvenc", "amf", "qsv"] {
             let name = format!("{codec}_{vendor}");
             if caps.hardware.contains(&name) {
                 return (name, true);
@@ -301,7 +305,7 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
 
     // ---- video encoder ---------------------------------------------------
     let copy_video = remux;
-    let use_hw = preset.use_hardware && preset.mode == Mode::Quality && !preset.all_intra;
+    let use_hw = preset.use_hardware && preset.video_codec != "prores";
     let (encoder, hardware) = if copy_video {
         ("copy".to_string(), false)
     } else {
@@ -333,6 +337,11 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
         if preset.deinterlace {
             filters.push("yadif".into());
         }
+        match preset.denoise.as_str() {
+            "light" => filters.push("hqdn3d=2:1.5:3:3".into()),
+            "strong" => filters.push("hqdn3d=6:4:8:8".into()),
+            _ => {}
+        }
         if burn.is_some_and(|s| !s.bitmap) {
             filters.push("subtitles=burn.ass".into());
         }
@@ -355,7 +364,65 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
             _ if out_w % 2 == 1 || out_h % 2 == 1 => filters.push("scale=trunc(iw/2)*2:trunc(ih/2)*2".into()),
             _ => {}
         }
+        match preset.rotate {
+            90 => filters.push("transpose=clock".into()),
+            180 => filters.push("hflip,vflip".into()),
+            270 => filters.push("transpose=cclock".into()),
+            _ => {}
+        }
+        if matches!(preset.rotate, 90 | 270) {
+            std::mem::swap(&mut out_w, &mut out_h);
+        }
+        if preset.flip {
+            filters.push("hflip".into());
+        }
+        if preset.sharpen {
+            filters.push("unsharp=5:5:0.8".into());
+        }
+        if preset.grayscale {
+            filters.push("hue=s=0".into());
+        }
+        // Only ever lowers the rate; inventing frames would just bloat the file.
+        if let Some(fps) = preset.fps.filter(|f| *f > 0 && f64::from(*f) < first.fps - 0.5) {
+            filters.push(format!("fps={fps}"));
+        }
     }
+
+    // ---- audio filters -----------------------------------------------------
+    let mut audio_filters: Vec<String> = Vec::new();
+    if !remux && preset.normalize_audio {
+        audio_filters.push("loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000".into());
+    }
+    if !remux && preset.volume_db.abs() > 0.05 {
+        audio_filters.push(format!("volume={:.1}dB", preset.volume_db));
+    }
+    if !audio_filters.is_empty() && !filter_merge {
+        let aac = preset.audio_bitrate_kbps;
+        for a in &mut audio {
+            if a.encode.is_none() {
+                a.encode = Some(("aac".into(), aac));
+            }
+        }
+    }
+
+    // ---- GPU decoding ------------------------------------------------------
+    // Decoding on the GPU too is most of the speed. Frames can stay there when nothing touches them.
+    let zero_copy = ctx.allow_zero_copy
+        && encoder.ends_with("_nvenc")
+        && !merging
+        && filters.is_empty()
+        && burn.is_none()
+        && pix_fmt == "yuv420p"
+        && matches!(first.pix_fmt.as_str(), "yuv420p" | "yuvj420p" | "nv12");
+    let decode: Vec<String> = match (hardware, encoder.rsplit('_').next()) {
+        (true, Some("nvenc")) if zero_copy => vec!["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"],
+        (true, Some("nvenc")) => vec!["-hwaccel", "cuda"],
+        (true, _) => vec!["-hwaccel", "auto"],
+        _ => vec![],
+    }
+    .into_iter()
+    .map(String::from)
+    .collect();
 
     // ---- inputs ----------------------------------------------------------
     let mut files = Vec::new();
@@ -371,6 +438,7 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
         let mut graph = Vec::new();
         let mut pads = String::new();
         for (i, (input, m)) in job.inputs.iter().zip(media).enumerate() {
+            input_args.extend(decode.clone());
             input_args.extend(trim_args(input, m));
             input_args.extend(["-i".into(), input.path.clone()]);
             graph.push(format!(
@@ -389,7 +457,11 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
                 pads.push_str(&format!("[a{i}]"));
             }
         }
-        graph.push(format!("{pads}concat=n={}:v=1:a={}[cv]{}", media.len(), u8::from(has_audio), if has_audio { "[ca]" } else { "" }));
+        let joined_audio = if !has_audio { "" } else if audio_filters.is_empty() { "[ca]" } else { "[joined]" };
+        graph.push(format!("{pads}concat=n={}:v=1:a={}[cv]{joined_audio}", media.len(), u8::from(has_audio)));
+        if has_audio && !audio_filters.is_empty() {
+            graph.push(format!("[joined]{}[ca]", audio_filters.join(",")));
+        }
         let tail = if filters.is_empty() { "null".into() } else { filters.join(",") };
         graph.push(format!("[cv]{tail}[vout]"));
         complex = Some(graph.join(";"));
@@ -419,6 +491,7 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
             files.push(("concat.txt".to_string(), list));
             input_args.extend(["-f".into(), "concat".into(), "-safe".into(), "0".into(), "-i".into(), "concat.txt".into()]);
         } else {
+            input_args.extend(decode.clone());
             input_args.extend(trim_args(&job.inputs[0], first));
             input_args.extend(["-i".into(), job.inputs[0].path.clone()]);
         }
@@ -444,6 +517,9 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
                     if *kbps > 0 {
                         audio_codec_args.extend([format!("-b:a:{n}"), format!("{kbps}k")]);
                     }
+                    if !audio_filters.is_empty() {
+                        audio_codec_args.extend([format!("-filter:a:{n}"), audio_filters.join(",")]);
+                    }
                     if let Some(ch) = preset.audio_channels {
                         audio_codec_args.extend([format!("-ac:a:{n}"), ch.to_string()]);
                     }
@@ -461,7 +537,7 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
     }
 
     // ---- video codec arguments ------------------------------------------
-    let two_pass = preset.mode == Mode::Target && matches!(encoder.as_str(), "libx264" | "libx265") && ctx.budget_duration.is_none();
+    let two_pass = !hardware && preset.mode == Mode::Target && matches!(encoder.as_str(), "libx264" | "libx265") && ctx.budget_duration.is_none();
     let video_args = |pass: u8| -> Vec<String> {
         let mut v: Vec<String> = vec!["-c:v".into(), encoder.clone()];
         let mut push = |k: &str, val: String| v.extend([k.to_string(), val]);
@@ -478,6 +554,10 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
             push(if encoder.ends_with("_amf") { "-quality" } else { "-preset" }, speed);
             if preset.mode == Mode::Target {
                 push("-b:v", format!("{video_kbps:.0}k"));
+                if encoder.ends_with("_nvenc") {
+                    push("-rc", "vbr".into());
+                    push("-multipass", "fullres".into());
+                }
                 if !two_pass {
                     push("-maxrate", format!("{:.0}k", video_kbps * 1.2));
                     push("-bufsize", format!("{:.0}k", video_kbps * 2.0));
@@ -485,6 +565,8 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
             } else {
                 let crf = preset.crf.to_string();
                 if encoder.ends_with("_nvenc") {
+                    // NVENC spends more bits than x264/x265 at the same number.
+                    let crf = (preset.crf + 3).min(51).to_string();
                     push("-rc", "vbr".into());
                     push("-cq", crf);
                     push("-b:v", "0".into());
@@ -502,7 +584,7 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
         if preset.all_intra && encoder != "prores_ks" {
             push("-g", "1".into());
         }
-        if complex.is_none() || !filter_merge {
+        if !zero_copy && (complex.is_none() || !filter_merge) {
             push("-pix_fmt", pix_fmt.into());
         }
         if encoder == "libx265" {
@@ -513,8 +595,8 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
             }
             push("-x265-params", params);
         } else if two_pass {
-            push("-pass", pass.to_string());
-            push("-passlogfile", "x264pass".into());
+            push("-pass:v", pass.to_string());
+            push("-passlogfile:v", "x264pass".into());
         }
         if preset.video_codec == "hevc" && ext != "mkv" {
             push("-tag:v", "hvc1".into());
@@ -595,7 +677,7 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
         }
     };
 
-    Ok(Plan { steps, files, passes, duration, estimated_bytes: estimated_bytes.min(if remux { source_total } else { u64::MAX }), encoder, hardware, warnings })
+    Ok(Plan { steps, files, passes, duration, estimated_bytes: estimated_bytes.min(if remux { source_total } else { u64::MAX }), encoder, hardware, zero_copy, warnings })
 }
 
 /// Bitrate scale for the next attempt when a target-size encode came out too big.

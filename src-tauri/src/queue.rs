@@ -66,7 +66,7 @@ impl Queue {
         let before = inner.pending.len();
         inner.pending.retain(|(p, _)| *p != id);
         if inner.pending.len() != before {
-            let _ = app.emit("job:cancelled", JobEvent { job_id: id.to_string(), message: None });
+            let _ = app.emit("job:cancelled", JobEvent { job_id: id.to_string(), message: None, log: None });
         }
     }
 
@@ -119,11 +119,15 @@ pub fn dispatch(app: &AppHandle) {
 
 async fn run_and_report(app: &AppHandle, id: Uuid, job: TranscodeJob, cancel: &AtomicBool) {
     let job_id = id.to_string();
-    let _ = app.emit("job:started", JobEvent { job_id: job_id.clone(), message: None });
-    let _ = match run_job(app, id, &job, cancel).await {
+    let _ = app.emit("job:started", JobEvent { job_id: job_id.clone(), message: None, log: None });
+    let log = Mutex::new(String::new());
+    let _ = match run_job(app, id, &job, cancel, &log).await {
         Ok(done) => app.emit("job:complete", done),
-        Err(RunError::Cancelled) => app.emit("job:cancelled", JobEvent { job_id, message: None }),
-        Err(RunError::Failed(message)) => app.emit("job:error", JobEvent { job_id, message: Some(message) }),
+        Err(RunError::Cancelled) => app.emit("job:cancelled", JobEvent { job_id, message: None, log: None }),
+        Err(RunError::Failed(message)) => {
+            let log = Some(log.lock().unwrap().clone());
+            app.emit("job:error", JobEvent { job_id, message: Some(message), log })
+        }
     };
 }
 
@@ -153,7 +157,13 @@ fn reserve<'a>(queue: &'a Queue, dir: &Path, stem: &str, ext: &str) -> Reservati
     Reservation(queue, path)
 }
 
-async fn run_job(app: &AppHandle, id: Uuid, job: &TranscodeJob, cancel: &AtomicBool) -> Result<CompleteEvent, RunError> {
+async fn run_job(
+    app: &AppHandle,
+    id: Uuid,
+    job: &TranscodeJob,
+    cancel: &AtomicBool,
+    log: &Mutex<String>,
+) -> Result<CompleteEvent, RunError> {
     let state = app.state::<AppState>();
     let queue = &state.queue;
     let mut media = Vec::new();
@@ -168,7 +178,8 @@ async fn run_job(app: &AppHandle, id: Uuid, job: &TranscodeJob, cancel: &AtomicB
     let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "video".into());
     let ext = output_extension(&job.preset);
     let suffix = if job.inputs.len() > 1 { "merged" } else { "glassbrake" };
-    let reservation = reserve(queue, &dir, &format!("{stem}_{suffix}"), ext);
+    let name = output_name(job.name_template.as_deref(), &stem, &job.preset.id, suffix);
+    let reservation = reserve(queue, &dir, &name, ext);
     let target = reservation.1.clone();
     let part = dir.join(format!("{stem}.{}.part.{ext}", &id.simple().to_string()[..8]));
     let mut part = PartFile(part, false);
@@ -178,6 +189,8 @@ async fn run_job(app: &AppHandle, id: Uuid, job: &TranscodeJob, cancel: &AtomicB
     let limit = job.preset.target_size_mb.filter(|_| job.preset.mode == Mode::Target).map(|mb| (mb * MB) as u64);
     let mut scale = 1.0;
     let mut software_only = false;
+    let mut zero_copy = true;
+    let mut fallback: Option<String> = None;
     let mut duration;
     let mut attempt = 0;
     loop {
@@ -185,17 +198,27 @@ async fn run_job(app: &AppHandle, id: Uuid, job: &TranscodeJob, cancel: &AtomicB
         let work = WorkDir::new()?;
         let mut job_now = job.clone();
         job_now.preset.use_hardware &= !software_only;
-        let ctx = PlanContext { caps: &caps, output: part.0.clone(), bitrate_scale: scale, budget_duration: None };
+        let ctx = PlanContext { caps: &caps, output: part.0.clone(), bitrate_scale: scale, budget_duration: None, allow_zero_copy: zero_copy };
         let plan = build_plan(&media, &job_now, &ctx)?;
         if let Some(w) = plan.blocking() {
             return Err(RunError::Failed(w.message.clone()));
         }
         duration = plan.duration;
-        let run = JobRun { app, children: &queue.children, id, cancel };
-        match run.execute(&plan, &work.0).await {
-            // Hardware sessions can fail at runtime (driver limits); retry once on the CPU.
-            Err(RunError::Failed(_)) if plan.hardware && !software_only => {
+        let run = JobRun { app, children: &queue.children, id, cancel, log: Mutex::default() };
+        let result = run.execute(&plan, &work.0).await;
+        log.lock().unwrap().push_str(&run.log.lock().unwrap());
+        match result {
+            // Some sources cannot be decoded on the GPU: first retry with frames copied through
+            // system memory, and only then give up on the GPU.
+            Err(RunError::Failed(_)) if plan.zero_copy => {
+                zero_copy = false;
+                attempt -= 1;
+                continue;
+            }
+            Err(RunError::Failed(reason)) if plan.hardware && !software_only => {
                 software_only = true;
+                attempt -= 1;
+                fallback = Some(format!("GPU encoding failed, so the CPU was used: {}", reason.lines().last().unwrap_or("")));
                 continue;
             }
             other => other?,
@@ -238,12 +261,25 @@ async fn run_job(app: &AppHandle, id: Uuid, job: &TranscodeJob, cancel: &AtomicB
         output_bytes,
         source_bytes,
         replaced: false,
-        note: None,
+        note: fallback,
+        log: log.lock().unwrap().clone(),
     };
     if job.replace_original && job.inputs.len() == 1 {
         replace_original(queue, &source, &target, ext, &mut done);
     }
     Ok(done)
+}
+
+/// Builds a safe file name from the user's template, falling back to "name_glassbrake".
+fn output_name(template: Option<&str>, stem: &str, preset: &str, suffix: &str) -> String {
+    let filled = template.unwrap_or("").replace("{name}", stem).replace("{preset}", preset);
+    let clean: String = filled.chars().filter(|c| !c.is_control() && !"<>:\"/\\|?*".contains(*c)).collect();
+    let clean = clean.trim().trim_end_matches('.').to_string();
+    if clean.is_empty() || clean == stem {
+        format!("{stem}_{suffix}")
+    } else {
+        clean
+    }
 }
 
 /// Moves the original to the Recycle Bin and gives the new file its name. Never deletes permanently.

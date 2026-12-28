@@ -11,6 +11,32 @@ fn spawn(mut cmd: Command) -> Result<(), String> {
     cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Names of the graphics adapters, used to explain what GPU encoding can use.
+pub fn gpu_names() -> Vec<String> {
+    let mut cmd = if cfg!(windows) {
+        let mut c = Command::new("powershell");
+        c.args(["-NoProfile", "-Command", "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }"]);
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.args(["-c", "lspci 2>/dev/null | grep -Ei 'vga|3d controller' | sed 's/^.*: //'"]);
+        c
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let Ok(out) = cmd.output() else { return Vec::new() };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        // Remote-desktop and streaming tools add software "adapters".
+        .filter(|l| !l.is_empty() && !["Virtual", "Basic", "Remote", "Parsec", "Meta "].iter().any(|v| l.contains(v)))
+        .map(String::from)
+        .collect()
+}
+
 pub fn reveal(path: &str) -> Result<(), String> {
     let p = Path::new(path);
     if !p.exists() {

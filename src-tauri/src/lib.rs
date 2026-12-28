@@ -4,7 +4,7 @@ pub mod ffprobe;
 pub mod models;
 pub mod plan;
 pub mod queue;
-mod system;
+pub mod system;
 mod updates;
 pub mod watcher;
 
@@ -16,14 +16,18 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 pub struct AppState {
     pub queue: queue::Queue,
     pub probes: Arc<ffprobe::ProbeCache>,
-    caps: tokio::sync::OnceCell<HardwareCapabilities>,
+    caps: tokio::sync::Mutex<Option<HardwareCapabilities>>,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
     update: updates::ReadyUpdate,
 }
 
 impl AppState {
     pub async fn capabilities(&self, app: &AppHandle) -> Result<HardwareCapabilities, String> {
-        self.caps.get_or_try_init(|| encoders::detect(app)).await.cloned()
+        let mut slot = self.caps.lock().await;
+        if slot.is_none() {
+            *slot = Some(encoders::detect(app).await?);
+        }
+        Ok(slot.clone().unwrap_or_default())
     }
 }
 
@@ -40,7 +44,10 @@ async fn scan_folder(app: AppHandle, state: State<'_, AppState>, folder: String)
 }
 
 #[tauri::command]
-async fn detect_encoders(app: AppHandle, state: State<'_, AppState>) -> Result<HardwareCapabilities, String> {
+async fn detect_encoders(app: AppHandle, state: State<'_, AppState>, rescan: bool) -> Result<HardwareCapabilities, String> {
+    if rescan {
+        *state.caps.lock().await = None;
+    }
     state.capabilities(&app).await
 }
 
@@ -56,6 +63,7 @@ async fn analyze_job(app: AppHandle, state: State<'_, AppState>, job: TranscodeJ
         output: std::env::temp_dir().join("analyze-only"),
         bitrate_scale: 1.0,
         budget_duration: None,
+        allow_zero_copy: true,
     };
     let plan = plan::build_plan(&media, &job, &ctx)?;
     Ok(JobAnalysis {
@@ -68,8 +76,8 @@ async fn analyze_job(app: AppHandle, state: State<'_, AppState>, job: TranscodeJ
 }
 
 #[tauri::command]
-async fn thumbnail(app: AppHandle, path: String, time: f64) -> Result<String, String> {
-    ffmpeg_runner::thumbnail(&app, &path, time).await
+async fn thumbnail(app: AppHandle, path: String, time: f64, width: u32) -> Result<String, String> {
+    ffmpeg_runner::thumbnail(&app, &path, time, width).await
 }
 
 #[tauri::command]

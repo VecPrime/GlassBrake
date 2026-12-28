@@ -1,68 +1,96 @@
+<div align="center">
+
+<img src="src-tauri/icons/128x128.png" width="96" alt="GlassBrake logo">
+
 # GlassBrake
 
-A HandBrake-inspired video transcoder and batch compressor for Windows.
+**Shrink videos fast, with a glass interface.**
+A HandBrake-inspired transcoder and batch compressor for Windows.
 
-## Get it
+[![Latest release](https://img.shields.io/github/v/release/VecPrime/GlassBrake?style=for-the-badge&color=38bdf8&label=download)](https://github.com/VecPrime/GlassBrake/releases/latest)
+[![Build](https://img.shields.io/github/actions/workflow/status/VecPrime/GlassBrake/build.yml?branch=main&style=for-the-badge)](https://github.com/VecPrime/GlassBrake/actions)
+![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-8b5cf6?style=for-the-badge)
 
-Download the `-setup.exe` from the [latest release](https://github.com/VecPrime/GlassBrake/releases/latest) and run it.
-The app is unsigned, so Windows may warn you: choose **More info**, then **Run anyway**.
-It checks for new versions by itself and offers to install them.
+<img src="docs/queue.png" width="900" alt="The GlassBrake queue with two finished encodes and the filmstrip">
 
-## How it behaves
+</div>
+
+## Highlights
+
+| | |
+|---|---|
+| ⚡ **GPU encoding** | NVIDIA NVENC, AMD AMF and Intel Quick Sync, detected automatically. Switch to CPU in Settings. |
+| 🎯 **Target file size** | Fit a clip into 10, 25, 50, 100 MB or any size you type. |
+| 🪶 **Lossless remux** | Change the container without touching the video. |
+| 📊 **Bloat score** | Scan a folder and queue only the files that are wasting space. |
+| 🎞️ **Filmstrip** | Flip through frames and set the trim start and end from what you see. |
+| 🔍 **A/B preview** | Drag a divider between original and compressed before committing. |
+| ✂️ **Trim, merge, filters** | Denoise, sharpen, rotate, mirror, crop, frame rate, volume and loudness. |
+| 👀 **Watch folder** | Drop a video in and it encodes itself. |
+| 🎨 **Make it yours** | Light and dark modes, any background colour, or a picture or GIF. |
+| 🔄 **Auto-update** | New versions are offered inside the app. |
+
+## Install
+
+1. Download the `-setup.exe` from the [latest release](https://github.com/VecPrime/GlassBrake/releases/latest).
+2. Run it. The app is unsigned, so Windows may warn you: choose **More info**, then **Run anyway**.
+
+FFmpeg is included. There is nothing else to install.
+
+## Screenshots
+
+| Compare before you encode | Choose GPU or CPU |
+|---|---|
+| <img src="docs/preview.png" alt="Preview window"> | <img src="docs/settings.png" alt="Performance settings"> |
+
+<div align="center"><img src="docs/appearance.png" width="700" alt="Light mode and appearance settings"></div>
+
+## Good to know
 
 | Topic | Behavior |
 |---|---|
-| Target size | Decimal MB with a 5% margin. If an encode still comes out over, it is redone at a lower bitrate. |
-| Target size and GPU | Always CPU (2-pass x264/x265) for accuracy. AV1 is single pass. |
-| Size estimates | Before encoding they are rough (`~`). Generate Preview gives a measured figure. |
-| Replace original | Only if smaller and the output's duration checks out. Recycle Bin only, never permanent delete. |
-| Pause | Running encodes finish, no new ones start. |
+| Speed | **Turbo** and **Fast** are quickest. **Best** gives smaller files and takes longer. CPU encoding is far slower than GPU. |
+| GPU drivers | If the GPU is not used, Settings says why. Updating the graphics driver is the usual fix. |
+| Target size | Decimal MB with a 5% margin. If a result comes out over, it is redone at a lower bitrate. |
+| Replace original | Only if smaller and the output checks out. It goes to the Recycle Bin, never permanently deleted. |
+| Pause | Running encodes finish and no new ones start. |
 | Trim with Remux | Cuts snap to keyframes. |
 | Watch folder | Top level only, new files only. |
-| Merge | Stream copy when clips match, otherwise re-encoded to the first clip's size. No subtitles; one audio track when re-encoding. |
+| Merge | Stream copy when clips match, otherwise re-encoded to the first clip's size. No subtitles. |
 | Preview | Does not show burned-in subtitles. Not available for merged items. |
-| Burn-in | Text subtitles use default fonts, not fonts embedded in MKV. |
-| HDR | Kept in 10-bit for H.265/AV1. There is no HDR to SDR tone mapping. |
+| HDR | Kept in 10-bit for H.265 and AV1. There is no HDR to SDR tone mapping. |
 
-## Layout
+<details>
+<summary><b>For developers</b></summary>
 
-```
-src/                 React UI (components/, lib/store.ts, lib/presets.ts)
-src-tauri/src/
-  plan.rs            job -> FFmpeg arguments (pure, tested)
-  ffmpeg_runner.rs   processes, progress, preview, thumbnails
-  queue.rs           workers, verification, safe replacement
-  ffprobe.rs         probing, folder scan, bloat score
-  encoders.rs        GPU detection
-  watcher.rs         watch folder
-  system.rs          reveal, sleep, shutdown
-  models.rs, lib.rs  types and commands
-```
-
-## Tests
-
-`cargo test` in `src-tauri/` (needs `ffmpeg` and `ffprobe` on PATH, and the sidecars in place).
-
-## Development
+Built with Tauri v2, Rust, React, TypeScript and Tailwind CSS.
 
 ```powershell
 npm install
-npm run sidecars
+npm run sidecars   # downloads FFmpeg
 npm run tauri dev
 ```
 
-## Releasing
+```
+src/                 React UI
+src-tauri/src/
+  plan.rs            job -> FFmpeg arguments
+  ffmpeg_runner.rs   processes, progress, preview, thumbnails
+  queue.rs           workers, GPU fallback, safe replacement
+  encoders.rs        GPU detection
+  ffprobe.rs         probing, folder scan, bloat score
+  watcher.rs         watch folder
+```
+
+Tests: `cargo test` in `src-tauri/` (needs `ffmpeg` and `ffprobe` on PATH).
+
+**Releasing**
 
 1. Set the new version in `package.json`.
-2. On GitHub, publish a release with a new tag matching it, such as `v0.2.0`.
-   The workflow builds and signs the installer and adds it to that release.
+2. Publish a GitHub release with a matching new tag, such as `v0.2.0`. The workflow builds, signs and attaches the installer.
 
 The `TAURI_SIGNING_PRIVATE_KEY` repository secret must hold the updater's private key.
 
 The bundled FFmpeg is a GPL build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds).
 
-## Hardening note
-
-`capabilities/default.json` grants the webview permission to run the sidecars, as the build spec asked.
-The UI never uses it (all FFmpeg calls are made from Rust), so you can remove the `shell:allow-execute`
-block to narrow what the webview can do.
+</details>

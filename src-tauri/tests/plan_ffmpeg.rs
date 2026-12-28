@@ -18,7 +18,7 @@ fn job(inputs: &[&MediaInfo], preset: PresetConfig) -> TranscodeJob {
     TranscodeJob {
         id: uuid::Uuid::new_v4().to_string(),
         inputs: inputs.iter().map(|m| JobInput { path: m.path.clone(), trim_start: None, trim_end: None }).collect(),
-        preset, audio_tracks: None, subtitles: HashMap::new(), output_dir: None, replace_original: false,
+        preset, audio_tracks: None, subtitles: HashMap::new(), output_dir: None, replace_original: false, name_template: None,
     }
 }
 
@@ -31,7 +31,7 @@ fn run_scaled(dir: &Path, name: &str, media: &[&MediaInfo], job: &TranscodeJob, 
     let media: Vec<MediaInfo> = media.iter().map(|m| (*m).clone()).collect();
     let caps = HardwareCapabilities::default();
     let out = dir.join(format!("{name}.{}", output_extension(&job.preset)));
-    let ctx = PlanContext { caps: &caps, output: out.clone(), bitrate_scale: scale, budget_duration: None };
+    let ctx = PlanContext { caps: &caps, output: out.clone(), bitrate_scale: scale, budget_duration: None, allow_zero_copy: true };
     let plan = build_plan(&media, job, &ctx).unwrap();
     assert!(plan.blocking().is_none(), "{name}: {:?}", plan.warnings);
     let work = dir.join(format!("work-{name}"));
@@ -73,7 +73,7 @@ fn every_mode_produces_a_valid_file() {
     // Remux to MP4 warns about FLAC, then succeeds once only the audio is re-encoded.
     let strict = PresetConfig { mode: Mode::Remux, audio_mode: "copy".into(), ..base.clone() };
     let caps = HardwareCapabilities::default();
-    let ctx = PlanContext { caps: &caps, output: dir.join("x.mp4"), bitrate_scale: 1.0, budget_duration: None };
+    let ctx = PlanContext { caps: &caps, output: dir.join("x.mp4"), bitrate_scale: 1.0, budget_duration: None, allow_zero_copy: true };
     let plan = build_plan(std::slice::from_ref(&a), &job(&[&a], strict.clone()), &ctx).unwrap();
     assert_eq!(plan.blocking().unwrap().code, "audio_incompatible");
     let out = run(&dir, "remux", &[&a], &job(&[&a], PresetConfig { audio_mode: "auto".into(), ..strict.clone() }));
@@ -102,6 +102,26 @@ fn every_mode_produces_a_valid_file() {
         let out = run(&dir, &format!("target-{codec}"), &[&a], &job(&[&a], preset));
         assert!(out.size_bytes <= 1_000_000, "{codec} overshot: {}", out.size_bytes);
     }
+
+    // Every filter at once, plus loudness and volume on the audio.
+    let all = PresetConfig { denoise: "light".into(), sharpen: true, grayscale: true, rotate: 90, flip: true,
+        fps: Some(24), normalize_audio: true, volume_db: 3.0, ..base.clone() };
+    let out = run(&dir, "filters", &[&a], &job(&[&a], all.clone()));
+    assert_eq!((out.width, out.height, out.fps.round() as u32), (720, 1280, 24));
+    run(&dir, "merge-filters", &[&a, &b], &job(&[&a, &b], all));
+
+    // With an NVIDIA encoder available the frames must be decoded on the GPU too.
+    let nvidia = HardwareCapabilities { hardware: vec!["hevc_nvenc".into(), "h264_nvenc".into()], ..Default::default() };
+    let gpu_ctx = PlanContext { caps: &nvidia, output: dir.join("g.mp4"), bitrate_scale: 1.0, budget_duration: None, allow_zero_copy: true };
+    for preset in [base.clone(), PresetConfig { mode: Mode::Target, video_codec: "h264".into(), target_size_mb: Some(5.0), ..base.clone() }] {
+        let plan = build_plan(std::slice::from_ref(&a), &job(&[&a], preset), &gpu_ctx).unwrap();
+        let args = plan.steps.last().unwrap().args.join(" ");
+        assert!(plan.hardware && plan.zero_copy && plan.passes == 1, "{args}");
+        assert!(args.contains("-hwaccel cuda -hwaccel_output_format cuda -i") && !args.contains("-pix_fmt"), "{args}");
+    }
+    let scaled = PresetConfig { max_height: Some(360), ..base.clone() };
+    let plan = build_plan(std::slice::from_ref(&a), &job(&[&a], scaled), &gpu_ctx).unwrap();
+    assert!(plan.hardware && !plan.zero_copy);
 
     // Identical clips use the concat demuxer (stream copy); different ones go through the filter graph.
     let mut same = job(&[&a, &a], PresetConfig { container: "mkv".into(), ..strict.clone() });

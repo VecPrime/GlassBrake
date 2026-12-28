@@ -26,6 +26,14 @@ export interface PresetConfig {
   audioChannels: number | null
   targetSizeMb: number | null
   allIntra: boolean
+  fps: number | null
+  denoise: 'off' | 'light' | 'strong'
+  sharpen: boolean
+  grayscale: boolean
+  rotate: 0 | 90 | 180 | 270
+  flip: boolean
+  volumeDb: number
+  normalizeAudio: boolean
 }
 
 export type SubMode = 'soft' | 'burn' | 'off'
@@ -34,8 +42,8 @@ export interface Clip { media: MediaInfo; trimStart: number | null; trimEnd: num
 
 export interface Warning { code: string; message: string; blocking: boolean }
 export interface Analysis { estimatedBytes: number; sourceBytes: number; duration: number; encoder: string; warnings: Warning[] }
-export interface Progress { percent: number; fps: number; speed: number; etaSeconds: number | null; outputBytes: number; currentPass: number; totalPasses: number }
-export interface Result { outputPath: string; outputBytes: number; sourceBytes: number; replaced: boolean; note: string | null }
+export interface Progress { percent: number; fps: number; speed: number; etaSeconds: number | null; outputBytes: number; currentPass: number; totalPasses: number; encoder: string }
+export interface Result { outputPath: string; outputBytes: number; sourceBytes: number; replaced: boolean; note: string | null; log: string }
 
 export type Status = 'idle' | 'queued' | 'running' | 'done' | 'error' | 'cancelled'
 
@@ -55,9 +63,10 @@ export interface QueueItem {
   progress?: Progress
   result?: Result
   error?: string
+  log?: string
 }
 
-export interface Capabilities { hardware: string[]; software: string[]; label: string }
+export interface Capabilities { hardware: string[]; software: string[]; label: string; gpus: string[]; problem: string | null }
 export interface PreviewResult {
   frames: { time: number; original: string; compressed: string }[]
   estimatedBytes: number; sourceBytes: number; encoder: string; warnings: Warning[]

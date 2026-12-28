@@ -74,6 +74,8 @@ pub struct JobRun<'a> {
     pub children: &'a Children,
     pub id: Uuid,
     pub cancel: &'a AtomicBool,
+    /// Commands and FFmpeg messages, shown as the job's activity log.
+    pub log: Mutex<String>,
 }
 
 impl JobRun<'_> {
@@ -96,6 +98,7 @@ impl JobRun<'_> {
         if self.cancelled() {
             return Err(RunError::Cancelled);
         }
+        self.log.lock().unwrap().push_str(&format!("$ ffmpeg {}\n", step.args.join(" ")));
         let (mut rx, child) = self
             .app
             .shell()
@@ -128,7 +131,13 @@ impl JobRun<'_> {
                     }
                 }
                 CommandEvent::Stderr(line) => {
-                    errors.push_back(String::from_utf8_lossy(&line).trim().to_string());
+                    let text = String::from_utf8_lossy(&line).trim().to_string();
+                    let mut log = self.log.lock().unwrap();
+                    if log.len() < 20_000 && !text.is_empty() {
+                        log.push_str(&text);
+                        log.push('\n');
+                    }
+                    errors.push_back(text);
                     if errors.len() > 12 {
                         errors.pop_front();
                     }
@@ -165,6 +174,7 @@ impl JobRun<'_> {
                 output_bytes: p.size,
                 current_pass: pass,
                 total_passes: plan.passes,
+                encoder: plan.encoder.clone(),
             },
         );
     }
@@ -211,10 +221,10 @@ async fn extract_frame(app: &AppHandle, input: &str, time: f64, filter: &str, ou
     }
 }
 
-pub async fn thumbnail(app: &AppHandle, path: &str, time: f64) -> Result<String, String> {
+pub async fn thumbnail(app: &AppHandle, path: &str, time: f64, width: u32) -> Result<String, String> {
     let dir = WorkDir::new()?;
     let out = dir.0.join("thumb.jpg");
-    extract_frame(app, path, time, "scale=240:-2", &out).await?;
+    extract_frame(app, path, time, &format!("scale={}:-2", width.clamp(64, 1280)), &out).await?;
     data_url(&out, "image/jpeg")
 }
 
@@ -240,8 +250,9 @@ pub async fn preview(
         subtitles: media.subtitles.iter().map(|s| (s.index, "off".to_string())).collect(),
         output_dir: None,
         replace_original: false,
+        name_template: None,
     };
-    let ctx = PlanContext { caps, output: sample.clone(), bitrate_scale: 1.0, budget_duration: Some(media.duration) };
+    let ctx = PlanContext { caps, output: sample.clone(), bitrate_scale: 1.0, budget_duration: Some(media.duration), allow_zero_copy: false };
     let plan = build_plan(std::slice::from_ref(&media), &job, &ctx)?;
     if let Some(w) = plan.blocking() {
         return Err(w.message.clone());
@@ -251,7 +262,7 @@ pub async fn preview(
         media.size_bytes
     } else {
         let cancel = AtomicBool::new(false);
-        let run = JobRun { app, children, id: Uuid::new_v4(), cancel: &cancel };
+        let run = JobRun { app, children, id: Uuid::new_v4(), cancel: &cancel, log: Mutex::default() };
         run.execute(&plan, &dir.0).await.map_err(|e| match e {
             RunError::Failed(m) => m,
             RunError::Cancelled => "Preview cancelled".into(),

@@ -1,4 +1,5 @@
-import { AlertTriangle, CheckCircle2, Film, FolderOpen, FolderPlus, Layers, Loader2, Plus, Scissors, SplitSquareHorizontal, Upload, X } from 'lucide-react'
+import Filmstrip from './Filmstrip'
+import { AlertTriangle, CheckCircle2, FileText, Film, FolderOpen, FolderPlus, Layers, Loader2, Plus, Scissors, SplitSquareHorizontal, Upload, X } from 'lucide-react'
 import { api, pickFiles, pickFolder } from '../lib/api'
 import { bytes, change, time } from '../lib/format'
 import { presetName } from '../lib/presets'
@@ -9,6 +10,16 @@ const BADGE: Record<Bloat, { label: string; badge: string; glow: string }> = {
   bloated: { label: 'Bloated', badge: 'bg-rose-500/20 text-rose-300', glow: 'shadow-[0_0_22px_rgb(244_63_94/0.2)] !border-rose-400/30' },
   average: { label: 'Average', badge: 'bg-white/10 text-slate-300', glow: '' },
   efficient: { label: 'Efficient', badge: 'bg-emerald-500/20 text-emerald-300', glow: '' },
+}
+
+function EncoderTag({ encoder }: { encoder: string }) {
+  if (encoder === 'copy') return <span className="rounded-md bg-white/7 px-1.5">No re-encode</span>
+  const gpu = /_(nvenc|amf|qsv)$/.test(encoder)
+  return (
+    <span title={encoder} className={`rounded-md px-1.5 ${gpu ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'}`}>
+      {gpu ? 'GPU' : 'CPU'}
+    </span>
+  )
 }
 
 function Card({ item }: { item: QueueItem }) {
@@ -31,7 +42,7 @@ function Card({ item }: { item: QueueItem }) {
   return (
     <li
       onClick={(e) => select(e.ctrlKey || e.metaKey || e.shiftKey)}
-      className={`glass spring group flex cursor-pointer gap-3 rounded-2xl p-2.5 ${bloat.glow} ${item.selected ? '!border-sky-400/70 !bg-sky-400/10' : ''}`}
+      className={`glass spring rise group flex cursor-pointer gap-3 rounded-2xl p-2.5 ${bloat.glow} ${item.selected ? '!border-sky-400/70 !bg-sky-400/10' : ''}`}
     >
       <input type="checkbox" aria-label="Include in queue" className="self-center" checked={item.included} disabled={!editable(item)}
         onClick={(e) => e.stopPropagation()} onChange={(e) => update(item.id, { included: e.target.checked })} />
@@ -49,7 +60,8 @@ function Card({ item }: { item: QueueItem }) {
           <span className="rounded-md bg-white/7 px-1.5">{media.width}×{media.height} · {Math.round(media.fps)} fps</span>
           <span>{media.videoCodec}</span>
           <span>{time(item.clips.reduce((n, c) => n + ((c.trimEnd ?? c.media.duration) - (c.trimStart ?? 0)), 0))}</span>
-          <span>{presetName(item.preset.id)}</span>
+          <span>{presetName(item.preset.id, useStore.getState().settings.customPresets)}</span>
+          {item.analysis && editable(item) && <EncoderTag encoder={item.analysis.encoder} />}
           {trimmed && <Scissors className="size-3 text-sky-300" />}
         </div>
         <div className="mt-1 flex items-center gap-1.5">
@@ -66,6 +78,7 @@ function Card({ item }: { item: QueueItem }) {
             </div>
             <div className="mt-1 text-[11px] text-slate-400">
               {p ? `${p.percent.toFixed(0)}% · ${p.fps.toFixed(0)} FPS · ${p.speed.toFixed(2)}x · ETA ${p.etaSeconds === null ? '—' : time(p.etaSeconds)}${p.totalPasses > 1 ? ` · pass ${p.currentPass}/${p.totalPasses}` : ''}` : 'Starting…'}
+              {p && <> <EncoderTag encoder={p.encoder} /></>}
             </div>
           </div>
         )}
@@ -99,6 +112,7 @@ function Card({ item }: { item: QueueItem }) {
         )}
         <div className="flex gap-1">
           {merged && editable(item) && <button className="btn !p-1.5" title="Split back into separate files" onClick={() => unmerge(item.id)}><Layers className="size-3.5" /></button>}
+          {item.log && <button className="btn !p-1.5" title="Activity log" onClick={() => set({ logId: item.id })}><FileText className="size-3.5" /></button>}
           {!merged && <button className="btn !p-1.5" title="Preview" onClick={() => set({ previewId: item.id })}><SplitSquareHorizontal className="size-3.5" /></button>}
           <button className="btn !p-1.5" title="Trim" disabled={!editable(item)} onClick={() => {
             useStore.setState({ items: items.map((i) => ({ ...i, selected: i.id === item.id })) })
@@ -158,6 +172,7 @@ export default function Queue({ dragging }: { dragging: boolean }) {
           <ul className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1">
             {items.map((item) => <Card key={item.id} item={item} />)}
           </ul>
+          <Filmstrip />
         </>
       )}
     </main>

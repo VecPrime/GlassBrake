@@ -1,10 +1,11 @@
 import type { PresetConfig } from './types'
 
 const base: PresetConfig = {
-  id: 'balanced', mode: 'quality', videoCodec: 'hevc', container: 'mp4', crf: 23, speed: 'medium',
+  id: 'balanced', mode: 'quality', videoCodec: 'hevc', container: 'mp4', crf: 23, speed: 'fast',
   pixelFormat: 'yuv420p', useHardware: true, deinterlace: false, maxHeight: null,
   crop: { top: 0, bottom: 0, left: 0, right: 0 }, audioMode: 'auto', audioBitrateKbps: 192,
   audioChannels: null, targetSizeMb: null, allIntra: false,
+  fps: null, denoise: 'off', sharpen: false, grayscale: false, rotate: 0, flip: false, volumeDb: 0, normalizeAudio: false,
 }
 
 export const PRESETS: { name: string; hint: string; config: PresetConfig }[] = [
@@ -14,7 +15,7 @@ export const PRESETS: { name: string; hint: string; config: PresetConfig }[] = [
   { name: 'Tiny File', hint: 'Aggressive, 720p max', config: { ...base, id: 'tiny', crf: 30, maxHeight: 720, audioMode: 'aac', audioBitrateKbps: 128 } },
   { name: 'Discord 10MB', hint: 'Auto target size', config: { ...base, id: 'discord10', mode: 'target', videoCodec: 'h264', targetSizeMb: 10 } },
   { name: 'Discord 25MB', hint: 'Auto target size', config: { ...base, id: 'discord25', mode: 'target', videoCodec: 'h264', targetSizeMb: 25 } },
-  { name: 'Creator / Edit', hint: 'All-intra, fast seek', config: { ...base, id: 'creator', videoCodec: 'h264', container: 'mov', crf: 16, speed: 'fast', allIntra: true, useHardware: false } },
+  { name: 'Creator / Edit', hint: 'All-intra, fast seek', config: { ...base, id: 'creator', videoCodec: 'h264', container: 'mov', crf: 16, speed: 'fast', allIntra: true, } },
   { name: 'Target Size', hint: 'Pick any MB', config: { ...base, id: 'target', mode: 'target', videoCodec: 'h264', targetSizeMb: 50 } },
 ]
 
@@ -25,5 +26,18 @@ export const SIZE_PILLS = [
   { mb: 100, label: '100 MB', hint: '' },
 ]
 
-export const presetById = (id: string) => PRESETS.find((p) => p.config.id === id)?.config ?? base
-export const presetName = (id: string) => PRESETS.find((p) => p.config.id === id)?.name ?? id
+export const SPEEDS = [
+  { id: 'veryfast', label: 'Turbo' },
+  { id: 'fast', label: 'Fast' },
+  { id: 'medium', label: 'Balanced' },
+  { id: 'slow', label: 'Best' },
+] as const
+
+export interface SavedPreset { name: string; config: PresetConfig }
+
+export const presetById = (id: string, saved: SavedPreset[] = []) =>
+  [...PRESETS, ...saved].find((p) => p.config.id === id)?.config ?? base
+export const presetName = (id: string, saved: SavedPreset[] = []) =>
+  [...PRESETS, ...saved].find((p) => p.config.id === id)?.name ?? 'Custom'
+/** Presets saved by an older version lack newer fields. */
+export const complete = (config: Partial<PresetConfig>): PresetConfig => ({ ...base, ...config })

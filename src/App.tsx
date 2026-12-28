@@ -4,6 +4,11 @@ import TopBar from './components/TopBar'
 import Queue from './components/Queue'
 import Inspector from './components/Inspector'
 import BottomBar from './components/BottomBar'
+import Splash from './components/Splash'
+import Backdrop from './components/Backdrop'
+import SettingsModal from './components/SettingsModal'
+import LogModal from './components/LogModal'
+import { useRipple } from './lib/appearance'
 import UpdateBanner from './components/UpdateBanner'
 import PreviewModal from './components/PreviewModal'
 import { CloseDialog, PowerDialog } from './components/Dialogs'
@@ -13,8 +18,8 @@ import { connectEvents, useStore } from './lib/store'
 /** Re-runs the backend planner whenever an item's settings change. */
 function useAnalysis() {
   const items = useStore((s) => s.items)
-  const outputDir = useStore((s) => s.settings.outputDir)
-  const replace = useStore((s) => s.settings.replaceOriginal)
+  const settings = useStore((s) => s.settings)
+  const { outputDir, engine, replaceOriginal, nameTemplate } = settings
   useEffect(() => {
     const timer = setTimeout(async () => {
       for (const item of useStore.getState().items) {
@@ -24,7 +29,7 @@ function useAnalysis() {
           return !now || now.preset !== item.preset || now.clips !== item.clips || now.subtitles !== item.subtitles || now.audioTracks !== item.audioTracks
         }
         try {
-          const analysis = await api.analyzeJob(toJob(item, outputDir, replace))
+          const analysis = await api.analyzeJob(toJob(item, { outputDir, engine, replaceOriginal, nameTemplate }))
           if (!stale()) useStore.getState().update(item.id, { analysis })
         } catch (e) {
           if (!stale()) useStore.getState().update(item.id, { analysisError: String(e) })
@@ -32,12 +37,13 @@ function useAnalysis() {
       }
     }, 150)
     return () => clearTimeout(timer)
-  }, [items, outputDir, replace])
+  }, [items, outputDir, engine, replaceOriginal, nameTemplate])
 }
 
 export default function App() {
   const [dragging, setDragging] = useState(false)
   useAnalysis()
+  useRipple()
 
   useEffect(() => {
     const off = connectEvents()
@@ -59,7 +65,8 @@ export default function App() {
   }, [])
 
   return (
-    <div className="ambient flex h-full flex-col gap-3 p-3 pt-0">
+    <div className="relative flex h-full flex-col gap-3 p-3 pt-0">
+      <Backdrop />
       <TopBar />
       <UpdateBanner />
       <div className="flex min-h-0 flex-1 gap-3">
@@ -70,6 +77,9 @@ export default function App() {
       <PreviewModal />
       <CloseDialog />
       <PowerDialog />
+      <SettingsModal />
+      <LogModal />
+      <Splash />
     </div>
   )
 }

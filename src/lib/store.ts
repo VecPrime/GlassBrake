@@ -1,10 +1,17 @@
 import { create } from 'zustand'
 import { listen } from '@tauri-apps/api/event'
 import { api, toJob } from './api'
-import { presetById } from './presets'
+import { complete, presetById, type SavedPreset } from './presets'
 import type { Capabilities, MediaInfo, PostAction, PresetConfig, Progress, QueueItem, Result } from './types'
 
 interface Settings {
+  engine: 'gpu' | 'cpu'
+  nameTemplate: string
+  theme: 'dark' | 'light'
+  /** Background colour per theme. */
+  background: { dark: string; light: string }
+  dim: number
+  customPresets: SavedPreset[]
   concurrency: number
   outputDir: string | null
   replaceOriginal: boolean
@@ -15,12 +22,17 @@ interface Settings {
 
 const SETTINGS_KEY = 'glassbrake.settings'
 const defaults: Settings = {
+  engine: 'gpu', nameTemplate: '', theme: 'dark', background: { dark: '#080b14', light: '#e9eef8' }, dim: 55,
+  customPresets: [],
   concurrency: 1, outputDir: null, replaceOriginal: false, preset: presetById('balanced'),
   watchFolder: null, watchPreset: 'balanced',
 }
 function loadSettings(): Settings {
   try {
-    return { ...defaults, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') }
+    const saved = { ...defaults, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') } as Settings
+    saved.preset = complete(saved.preset)
+    saved.customPresets = saved.customPresets.map((p) => ({ ...p, config: complete(p.config) }))
+    return saved
   } catch {
     return defaults
   }
@@ -38,6 +50,8 @@ interface State {
   previewId: string | null
   closeAsked: boolean
   error: string | null
+  settingsTab: 'performance' | 'appearance' | 'watch' | null
+  logId: string | null
   set: (patch: Partial<State>) => void
   saveSettings: (patch: Partial<Settings>) => void
   addPaths: (paths: string[]) => Promise<void>
@@ -60,7 +74,7 @@ export const ready = (i: QueueItem) =>
   i.included && (i.status === 'idle' || i.status === 'error' || i.status === 'cancelled') && !i.analysis?.warnings.some((w) => w.blocking)
 
 /** Editing a finished or failed item makes it runnable again. */
-const reset = { status: 'idle' as const, result: undefined, error: undefined, progress: undefined, analysis: undefined, analysisError: undefined }
+const reset = { status: 'idle' as const, log: undefined, result: undefined, error: undefined, progress: undefined, analysis: undefined, analysisError: undefined }
 
 let completedThisRun = 0
 let cancelledByUser = false
@@ -77,6 +91,8 @@ export const useStore = create<State>((set, get) => ({
   previewId: null,
   closeAsked: false,
   error: null,
+  settingsTab: null,
+  logId: null,
   set: (patch) => set(patch),
 
   saveSettings: (patch) => {
@@ -88,6 +104,8 @@ export const useStore = create<State>((set, get) => ({
       /* settings just will not persist */
     }
     if (patch.concurrency) void api.setConcurrency(patch.concurrency)
+    // The planner depends on the engine, so waiting items are planned again.
+    if (patch.engine) set({ items: get().items.map((i) => (i.status === 'idle' ? { ...i, analysis: undefined, analysisError: undefined } : i)) })
   },
 
   addMedia: (media, preset) => {
@@ -194,7 +212,7 @@ export const useStore = create<State>((set, get) => ({
       items: items.map((i) => (ids.has(i.id) ? { ...i, status: 'queued', error: undefined, result: undefined, progress: undefined } : i)),
     })
     try {
-      await api.startQueue(list.map((i) => toJob(i, settings.outputDir, settings.replaceOriginal)), settings.concurrency)
+      await api.startQueue(list.map((i) => toJob(i, settings)), settings.concurrency)
     } catch (e) {
       set({ error: String(e), items: get().items.map((i) => (ids.has(i.id) ? { ...i, status: 'idle' } : i)) })
     }
@@ -253,19 +271,19 @@ export function connectEvents(): () => void {
     listen<Result & { jobId: string }>('job:complete', ({ payload }) => {
       completedThisRun += 1
       lastOutput = payload.outputPath
-      s().update(payload.jobId, { status: 'done', result: payload })
+      s().update(payload.jobId, { status: 'done', result: payload, log: payload.log })
     }),
-    listen<{ jobId: string; message: string }>('job:error', ({ payload }) =>
-      s().update(payload.jobId, { status: 'error', error: payload.message })),
+    listen<{ jobId: string; message: string; log: string }>('job:error', ({ payload }) =>
+      s().update(payload.jobId, { status: 'error', error: payload.message, log: payload.log })),
     listen<{ jobId: string }>('job:cancelled', ({ payload }) => s().update(payload.jobId, { status: 'cancelled', progress: undefined })),
     listen('queue:idle', onIdle),
     listen('app:close-requested', () => s().set({ closeAsked: true })),
     listen<MediaInfo>('watch:file', async ({ payload }) => {
-      const added = s().addMedia([payload], presetById(s().settings.watchPreset))
+      const added = s().addMedia([payload], presetById(s().settings.watchPreset, s().settings.customPresets))
       // Analyze first so blocked jobs (incompatible remux) are not started blindly.
       for (const item of added) {
         try {
-          const analysis = await api.analyzeJob(toJob(item, s().settings.outputDir, s().settings.replaceOriginal))
+          const analysis = await api.analyzeJob(toJob(item, s().settings))
           s().update(item.id, { analysis })
         } catch (e) {
           s().update(item.id, { analysisError: String(e) })

@@ -99,6 +99,17 @@ pub struct PresetConfig {
     pub audio_channels: Option<u32>,
     pub target_size_mb: Option<f64>,
     pub all_intra: bool,
+    /// Frames per second cap. None keeps the source rate.
+    pub fps: Option<u32>,
+    /// off | light | strong
+    pub denoise: String,
+    pub sharpen: bool,
+    pub grayscale: bool,
+    /// 0 | 90 | 180 | 270 degrees clockwise.
+    pub rotate: u32,
+    pub flip: bool,
+    pub volume_db: f64,
+    pub normalize_audio: bool,
 }
 
 impl Default for PresetConfig {
@@ -120,6 +131,14 @@ impl Default for PresetConfig {
             audio_channels: None,
             target_size_mb: None,
             all_intra: false,
+            fps: None,
+            denoise: "off".into(),
+            sharpen: false,
+            grayscale: false,
+            rotate: 0,
+            flip: false,
+            volume_db: 0.0,
+            normalize_audio: false,
         }
     }
 }
@@ -151,6 +170,9 @@ pub struct TranscodeJob {
     pub output_dir: Option<String>,
     #[serde(default)]
     pub replace_original: bool,
+    /// Output file name without extension; "{name}" and "{preset}" are replaced.
+    #[serde(default)]
+    pub name_template: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -177,6 +199,10 @@ pub struct HardwareCapabilities {
     pub hardware: Vec<String>,
     pub software: Vec<String>,
     pub label: String,
+    /// Graphics adapters reported by the operating system.
+    pub gpus: Vec<String>,
+    /// Why GPU encoding is unavailable although a graphics card was found.
+    pub problem: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -190,6 +216,7 @@ pub struct ProgressEvent {
     pub output_bytes: u64,
     pub current_pass: u8,
     pub total_passes: u8,
+    pub encoder: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -201,6 +228,7 @@ pub struct CompleteEvent {
     pub source_bytes: u64,
     pub replaced: bool,
     pub note: Option<String>,
+    pub log: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -208,6 +236,7 @@ pub struct CompleteEvent {
 pub struct JobEvent {
     pub job_id: String,
     pub message: Option<String>,
+    pub log: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

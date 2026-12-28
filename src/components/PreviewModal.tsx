@@ -21,7 +21,7 @@ function Compare({ item }: { item: QueueItem }) {
     setBusy(true)
     setError(null)
     try {
-      setResult(await api.preview(media.path, item.preset, at))
+      setResult(await api.preview(media.path, { ...item.preset, useHardware: useStore.getState().settings.engine === 'gpu' }, at))
     } catch (e) {
       setError(String(e))
     } finally {
@@ -43,7 +43,7 @@ function Compare({ item }: { item: QueueItem }) {
   return (
     <Modal wide>
       <div className="flex items-center gap-3">
-        <h2 className="min-w-0 flex-1 truncate text-base font-semibold">{media.fileName} · {presetName(item.preset.id)}</h2>
+        <h2 className="min-w-0 flex-1 truncate text-base font-semibold">{media.fileName} · {presetName(item.preset.id, useStore.getState().settings.customPresets)}</h2>
         <button className="btn !p-1.5" aria-label="Close preview" onClick={() => set({ previewId: null })}><X className="size-4" /></button>
       </div>
       <div className="mt-3 flex items-center gap-3">
