@@ -19,9 +19,27 @@ pub struct AppState {
     caps: tokio::sync::Mutex<Option<HardwareCapabilities>>,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
     update: updates::ReadyUpdate,
+    /// Black bars found per source file.
+    crops: Mutex<std::collections::HashMap<String, Crop>>,
 }
 
 impl AppState {
+    /// Fills in the crop when the preset asks for automatic cropping.
+    pub async fn auto_crop(&self, app: &AppHandle, media: &MediaInfo, preset: &mut PresetConfig) {
+        if !preset.auto_crop || preset.mode == Mode::Remux {
+            return;
+        }
+        let known = self.crops.lock().unwrap().get(&media.path).cloned();
+        preset.crop = match known {
+            Some(crop) => crop,
+            None => {
+                let crop = ffmpeg_runner::detect_crop(app, media).await;
+                self.crops.lock().unwrap().insert(media.path.clone(), crop.clone());
+                crop
+            }
+        };
+    }
+
     pub async fn capabilities(&self, app: &AppHandle) -> Result<HardwareCapabilities, String> {
         let mut slot = self.caps.lock().await;
         if slot.is_none() {
@@ -52,12 +70,15 @@ async fn detect_encoders(app: AppHandle, state: State<'_, AppState>, rescan: boo
 }
 
 #[tauri::command]
-async fn analyze_job(app: AppHandle, state: State<'_, AppState>, job: TranscodeJob) -> Result<JobAnalysis, String> {
+async fn analyze_job(app: AppHandle, state: State<'_, AppState>, mut job: TranscodeJob) -> Result<JobAnalysis, String> {
     let mut media = Vec::new();
     for input in &job.inputs {
         media.push(ffprobe::probe_one(&app, &state.probes, &input.path).await?);
     }
     let caps = state.capabilities(&app).await?;
+    if let [only] = media.as_slice() {
+        state.auto_crop(&app, only, &mut job.preset).await;
+    }
     let ctx = plan::PlanContext {
         caps: &caps,
         output: std::env::temp_dir().join("analyze-only"),
@@ -117,11 +138,12 @@ async fn generate_preview(
     app: AppHandle,
     state: State<'_, AppState>,
     input: String,
-    preset: PresetConfig,
+    mut preset: PresetConfig,
     timestamp_sec: f64,
 ) -> Result<PreviewResult, String> {
     let media = ffprobe::probe_one(&app, &state.probes, &input).await?;
     let caps = state.capabilities(&app).await?;
+    state.auto_crop(&app, &media, &mut preset).await;
     ffmpeg_runner::preview(&app, &state.queue.children, &caps, media, preset, timestamp_sec).await
 }
 
@@ -184,6 +206,16 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::default())
+        .setup(|app| {
+            // The page shows the window once it has painted; this is the safety net if it never does.
+            if let Some(window) = app.get_webview_window("main") {
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                    let _ = window.show();
+                });
+            }
+            Ok(())
+        })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.state::<AppState>().queue.busy() {

@@ -25,7 +25,8 @@ A HandBrake-inspired transcoder and batch compressor for Windows.
 | 📊 **Bloat score** | Scan a folder and queue only the files that are wasting space. |
 | 🎞️ **Filmstrip** | Flip through frames and set the trim start and end from what you see. |
 | 🔍 **A/B preview** | Drag a divider between original and compressed before committing. |
-| ✂️ **Trim, merge, filters** | Denoise, sharpen, rotate, mirror, crop, frame rate, volume and loudness. |
+| ✂️ **Trim, merge, filters** | Detelecine, deblock, denoise, sharpen, rotate, automatic crop, constant frame rate and loudness. |
+| 🛠️ **HandBrake-level control** | Encoder tune, profile and level, colour range and space, custom size, borders, and per-track audio. |
 | 👀 **Watch folder** | Drop a video in and it encodes itself. |
 | 🎨 **Make it yours** | Light and dark modes, any background colour, or a picture or GIF. |
 | 🔄 **Auto-update** | New versions are offered inside the app. |
@@ -49,6 +50,7 @@ FFmpeg is included. There is nothing else to install.
 
 | Topic | Behavior |
 |---|---|
+| Quality number | On a graphics card it is passed through as CQ, the same as in HandBrake. |
 | Speed | **Turbo** and **Fast** are quickest. **Best** gives smaller files and takes longer. CPU encoding is far slower than GPU. |
 | GPU drivers | If the GPU is not used, Settings says why. Updating the graphics driver is the usual fix. |
 | Target size | Decimal MB with a 5% margin. If a result comes out over, it is redone at a lower bitrate. |

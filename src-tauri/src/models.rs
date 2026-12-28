@@ -46,6 +46,10 @@ pub struct MediaInfo {
     pub video_codec: String,
     pub pix_fmt: String,
     pub hdr: bool,
+    /// e.g. bt709. Empty when the file does not say.
+    pub color_space: String,
+    /// tv (limited) or pc (full).
+    pub color_range: String,
     pub size_bytes: u64,
     /// Video stream bits per second (estimated from the file size when the container omits it).
     pub video_bitrate: u64,
@@ -110,6 +114,51 @@ pub struct PresetConfig {
     pub flip: bool,
     pub volume_db: f64,
     pub normalize_audio: bool,
+    /// Force an evenly spaced output frame rate (`fps`, or the source rate).
+    pub constant_fps: bool,
+    /// Find and remove black bars before encoding.
+    pub auto_crop: bool,
+    pub detelecine: bool,
+    /// Deinterlace only the frames that are detected as interlaced.
+    pub interlace_detect: bool,
+    /// off | light | strong
+    pub deblock: String,
+    /// off | light | strong
+    pub chroma_smooth: String,
+    /// source | bt709 | smpte170m | bt2020
+    pub colorspace: String,
+    /// source | limited | full
+    pub color_range: String,
+    /// Encoder tune, profile and level. Empty means automatic.
+    pub tune: String,
+    pub profile: String,
+    pub level: String,
+    /// Extra encoder options as "key=value:key=value".
+    pub advanced: String,
+    /// source | square | custom
+    pub par: String,
+    pub par_num: u32,
+    pub par_den: u32,
+    pub scale_width: Option<u32>,
+    pub scale_height: Option<u32>,
+    pub border: Crop,
+    /// #rrggbb
+    pub border_color: String,
+}
+
+/// Settings for one audio track. Zero and "default" mean "follow the preset".
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TrackSettings {
+    /// default | copy | aac | ac3 | eac3 | mp3 | opus | flac
+    pub codec: String,
+    pub bitrate: u32,
+    /// Mixdown: 1, 2 or 6 channels.
+    pub channels: u32,
+    pub sample_rate: u32,
+    pub gain_db: f64,
+    /// Dynamic range compression, 0 (off) to 4.
+    pub drc: f64,
 }
 
 impl Default for PresetConfig {
@@ -139,6 +188,25 @@ impl Default for PresetConfig {
             flip: false,
             volume_db: 0.0,
             normalize_audio: false,
+            constant_fps: false,
+            auto_crop: false,
+            detelecine: false,
+            interlace_detect: false,
+            deblock: "off".into(),
+            chroma_smooth: "off".into(),
+            colorspace: "source".into(),
+            color_range: "source".into(),
+            tune: String::new(),
+            profile: String::new(),
+            level: String::new(),
+            advanced: String::new(),
+            par: "source".into(),
+            par_num: 1,
+            par_den: 1,
+            scale_width: None,
+            scale_height: None,
+            border: Crop::default(),
+            border_color: "#000000".into(),
         }
     }
 }
@@ -166,6 +234,9 @@ pub struct TranscodeJob {
     /// Stream index -> "soft" | "burn" | "off". Missing entries are "soft".
     #[serde(default)]
     pub subtitles: HashMap<u32, String>,
+    /// Stream index -> settings for that audio track.
+    #[serde(default)]
+    pub audio_settings: HashMap<u32, TrackSettings>,
     #[serde(default)]
     pub output_dir: Option<String>,
     #[serde(default)]

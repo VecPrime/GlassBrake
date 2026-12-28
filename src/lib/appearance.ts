@@ -15,7 +15,7 @@ export function switchTheme(theme: 'dark' | 'light', x: number, y: number) {
     document.documentElement.dataset.theme = theme
   }
   const root = document.documentElement
-  if (!document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  if (!document.startViewTransition || !useStore.getState().settings.animations) {
     root.classList.add('theming')
     apply()
     setTimeout(() => root.classList.remove('theming'), 500)

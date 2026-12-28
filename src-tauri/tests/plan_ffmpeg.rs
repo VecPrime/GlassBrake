@@ -18,7 +18,7 @@ fn job(inputs: &[&MediaInfo], preset: PresetConfig) -> TranscodeJob {
     TranscodeJob {
         id: uuid::Uuid::new_v4().to_string(),
         inputs: inputs.iter().map(|m| JobInput { path: m.path.clone(), trim_start: None, trim_end: None }).collect(),
-        preset, audio_tracks: None, subtitles: HashMap::new(), output_dir: None, replace_original: false, name_template: None,
+        preset, audio_tracks: None, audio_settings: HashMap::new(), subtitles: HashMap::new(), output_dir: None, replace_original: false, name_template: None,
     }
 }
 
@@ -110,6 +110,32 @@ fn every_mode_produces_a_valid_file() {
     assert_eq!((out.width, out.height, out.fps.round() as u32), (720, 1280, 24));
     run(&dir, "merge-filters", &[&a, &b], &job(&[&a, &b], all));
 
+    // The rest of HandBrake's picture options, each of which must produce a playable file.
+    let extras = PresetConfig { video_codec: "h264".into(), detelecine: false, deinterlace: true, interlace_detect: true,
+        deblock: "strong".into(), chroma_smooth: "light".into(), colorspace: "smpte170m".into(), color_range: "full".into(),
+        tune: "film".into(), profile: "high".into(), level: "4.0".into(), advanced: "keyint=60:bframes=2".into(),
+        par: "custom".into(), par_num: 4, par_den: 3, scale_width: Some(640), border: Crop { top: 8, bottom: 8, left: 16, right: 16 },
+        border_color: "#ff8800".into(), constant_fps: true, fps: Some(60), ..base.clone() };
+    let out = run(&dir, "extras", &[&a], &job(&[&a], extras));
+    assert_eq!((out.width, out.height, out.fps.round() as u32), (672, 376, 60));
+    run(&dir, "detelecine", &[&a], &job(&[&a], PresetConfig { detelecine: true, par: "square".into(), ..base.clone() }));
+    for (codec, level) in [("hevc", "4.0"), ("av1", "")] {
+        run(&dir, &format!("adv-{codec}"), &[&a], &job(&[&a], PresetConfig {
+            video_codec: codec.into(), level: level.into(), advanced: "keyint=60".into(), ..base.clone() }));
+    }
+    let low = PresetConfig { video_codec: "h264".into(), level: "3.0".into(), ..base.clone() };
+    let plan = build_plan(std::slice::from_ref(&a), &job(&[&a], low), &ctx).unwrap();
+    assert_eq!(plan.blocking().unwrap().code, "level_too_low");
+
+    // Per-track audio: codec, mixdown, sample rate, gain and compression.
+    for (codec, ext, expected) in [("opus", "mp4", "opus"), ("mp3", "mp4", "mp3"), ("ac3", "mkv", "ac3"), ("flac", "mkv", "flac"), ("default", "mp4", "aac")] {
+        let mut tracks = job(&[&a], PresetConfig { container: ext.into(), ..base.clone() });
+        tracks.audio_settings.insert(a.audio[0].index, TrackSettings {
+            codec: codec.into(), bitrate: 96, channels: 2, sample_rate: 44_100, gain_db: -3.0, drc: 2.0 });
+        let out = run(&dir, &format!("track-{codec}"), &[&a], &tracks);
+        assert_eq!((out.audio[0].codec.as_str(), out.audio[0].channels), (expected, 2));
+    }
+
     // With an NVIDIA encoder available the frames must be decoded on the GPU too.
     let nvidia = HardwareCapabilities { hardware: vec!["hevc_nvenc".into(), "h264_nvenc".into()], ..Default::default() };
     let gpu_ctx = PlanContext { caps: &nvidia, output: dir.join("g.mp4"), bitrate_scale: 1.0, budget_duration: None, allow_zero_copy: true };
@@ -119,6 +145,11 @@ fn every_mode_produces_a_valid_file() {
         assert!(plan.hardware && plan.zero_copy && plan.passes == 1, "{args}");
         assert!(args.contains("-hwaccel cuda -hwaccel_output_format cuda -i") && !args.contains("-pix_fmt"), "{args}");
     }
+    // Constant frame rate must not push frames off the GPU, and CQ is passed through as typed.
+    let dkay = PresetConfig { video_codec: "h264".into(), crf: 20, speed: "slow".into(), constant_fps: true, fps: Some(60), ..base.clone() };
+    let plan = build_plan(std::slice::from_ref(&a), &job(&[&a], dkay), &gpu_ctx).unwrap();
+    let args = plan.steps.last().unwrap().args.join(" ");
+    assert!(plan.zero_copy && args.contains("-preset p6") && args.contains("-cq 20") && args.contains("-fps_mode:v cfr -r:v 60.000"), "{args}");
     let scaled = PresetConfig { max_height: Some(360), ..base.clone() };
     let plan = build_plan(std::slice::from_ref(&a), &job(&[&a], scaled), &gpu_ctx).unwrap();
     assert!(plan.hardware && !plan.zero_copy);

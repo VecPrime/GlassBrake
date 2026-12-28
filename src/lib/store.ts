@@ -6,6 +6,7 @@ import type { Capabilities, MediaInfo, PostAction, PresetConfig, Progress, Queue
 
 interface Settings {
   engine: 'gpu' | 'cpu'
+  animations: boolean
   nameTemplate: string
   theme: 'dark' | 'light'
   /** Background colour per theme. */
@@ -22,7 +23,7 @@ interface Settings {
 
 const SETTINGS_KEY = 'glassbrake.settings'
 const defaults: Settings = {
-  engine: 'gpu', nameTemplate: '', theme: 'dark', background: { dark: '#080b14', light: '#e9eef8' }, dim: 55,
+  engine: 'gpu', animations: true, nameTemplate: '', theme: 'dark', background: { dark: '#080b14', light: '#e9eef8' }, dim: 55,
   customPresets: [],
   concurrency: 1, outputDir: null, replaceOriginal: false, preset: presetById('balanced'),
   watchFolder: null, watchPreset: 'balanced',
@@ -50,6 +51,8 @@ interface State {
   previewId: string | null
   closeAsked: boolean
   error: string | null
+  /** The loading screen has finished, so the interface can make its entrance. */
+  booted: boolean
   settingsTab: 'performance' | 'appearance' | 'watch' | null
   logId: string | null
   set: (patch: Partial<State>) => void
@@ -91,6 +94,7 @@ export const useStore = create<State>((set, get) => ({
   previewId: null,
   closeAsked: false,
   error: null,
+  booted: false,
   settingsTab: null,
   logId: null,
   set: (patch) => set(patch),
@@ -118,6 +122,7 @@ export const useStore = create<State>((set, get) => ({
         preset: preset ?? get().settings.preset,
         audioTracks: null,
         subtitles: {},
+        audioSettings: {},
         included: true,
         selected: false,
         status: 'idle',
@@ -180,7 +185,7 @@ export const useStore = create<State>((set, get) => ({
     if (picked.length < 2) return
     const merged: QueueItem = {
       ...picked[0], ...reset, id: crypto.randomUUID(),
-      clips: picked.flatMap((i) => i.clips), audioTracks: null, subtitles: {}, selected: true, included: true,
+      clips: picked.flatMap((i) => i.clips), audioTracks: null, subtitles: {}, audioSettings: {}, selected: true, included: true,
     }
     const ids = new Set(picked.map((i) => i.id))
     const items = get().items.flatMap((i) => (i.id === picked[0].id ? [merged] : ids.has(i.id) ? [] : [i]))

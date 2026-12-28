@@ -5,7 +5,7 @@ export type Bloat = 'bloated' | 'average' | 'efficient'
 export interface MediaInfo {
   path: string; fileName: string; duration: number; width: number; height: number; fps: number
   videoIndex: number; videoCodec: string; pixFmt: string; hdr: boolean; sizeBytes: number
-  videoBitrate: number; mbps: number; mbPerMin: number
+  colorSpace: string; colorRange: string; videoBitrate: number; mbps: number; mbPerMin: number
   audio: AudioTrack[]; subtitles: SubtitleTrack[]; bloat: Bloat; bloatRatio: number
 }
 
@@ -34,7 +34,28 @@ export interface PresetConfig {
   flip: boolean
   volumeDb: number
   normalizeAudio: boolean
+  constantFps: boolean
+  autoCrop: boolean
+  detelecine: boolean
+  interlaceDetect: boolean
+  deblock: 'off' | 'light' | 'strong'
+  chromaSmooth: 'off' | 'light' | 'strong'
+  colorspace: 'source' | 'bt709' | 'smpte170m' | 'bt2020'
+  colorRange: 'source' | 'limited' | 'full'
+  tune: string
+  profile: string
+  level: string
+  advanced: string
+  par: 'source' | 'square' | 'custom'
+  parNum: number
+  parDen: number
+  scaleWidth: number | null
+  scaleHeight: number | null
+  border: { top: number; bottom: number; left: number; right: number }
+  borderColor: string
 }
+
+export interface TrackSettings { codec: string; bitrate: number; channels: number; sampleRate: number; gainDb: number; drc: number }
 
 export type SubMode = 'soft' | 'burn' | 'off'
 
@@ -54,6 +75,7 @@ export interface QueueItem {
   preset: PresetConfig
   audioTracks: number[] | null
   subtitles: Record<number, SubMode>
+  audioSettings: Record<number, TrackSettings>
   included: boolean
   selected: boolean
   status: Status

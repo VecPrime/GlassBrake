@@ -33,7 +33,7 @@ export default function BottomBar() {
         {paused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />} {paused ? 'Resume' : 'Pause after current'}
       </button>
       <button className="btn" disabled={!active} onClick={() => void cancelAll()}><Square className="size-3.5" /> Cancel all</button>
-      <button className="btn btn-primary !px-5 !py-2" disabled={!startable} onClick={() => void start()}>
+      <button className="btn btn-primary ready-glow !px-5 !py-2" disabled={!startable} onClick={() => void start()}>
         <Play className="size-4" /> Start Queue{startable > 0 && ` (${startable})`}
       </button>
     </footer>

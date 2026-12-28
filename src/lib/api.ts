@@ -10,6 +10,7 @@ export const toJob = (item: QueueItem, o: JobOptions) => ({
   preset: { ...item.preset, useHardware: o.engine === 'gpu' },
   audioTracks: item.audioTracks,
   subtitles: item.subtitles,
+  audioSettings: item.audioSettings,
   outputDir: o.outputDir,
   replaceOriginal: o.replaceOriginal,
   nameTemplate: o.nameTemplate || null,

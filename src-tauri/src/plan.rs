@@ -143,6 +143,81 @@ fn speed_value(encoder: &str, speed: &str) -> String {
     }
 }
 
+const LEVELS: &[&str] = &["3.0", "3.1", "4.0", "4.1", "4.2", "5.0", "5.1", "5.2", "6.0", "6.1", "6.2"];
+
+fn valid_level(level: &str) -> Option<&str> {
+    LEVELS.contains(&level).then_some(level)
+}
+
+/// Explains why a chosen H.264 / H.265 level cannot hold this picture size and frame rate.
+fn level_problem(codec: &str, level: &str, w: u32, h: u32, fps: f64) -> Option<String> {
+    let index = LEVELS.iter().position(|l| *l == level)?;
+    // (frame size, size per second): macroblocks for H.264, luma samples for H.265.
+    let (size, limits): (f64, [(f64, f64); 11]) = match codec {
+        "h264" => (
+            (f64::from(w) / 16.0).ceil() * (f64::from(h) / 16.0).ceil(),
+            [(1620., 40500.), (3600., 108000.), (8192., 245760.), (8192., 245760.), (8704., 522240.), (22080., 589824.),
+             (36864., 983040.), (36864., 2073600.), (139264., 4177920.), (139264., 8355840.), (139264., 16711680.)],
+        ),
+        "hevc" => (
+            f64::from(w) * f64::from(h),
+            [(552960., 16588800.), (983040., 33177600.), (2228224., 66846720.), (2228224., 133693440.), (2228224., 133693440.),
+             (8912896., 267386880.), (8912896., 534773760.), (8912896., 1069547520.), (35651584., 1069547520.),
+             (35651584., 2139095040.), (35651584., 4278190080.)],
+        ),
+        _ => return None,
+    };
+    let (max_size, max_rate) = limits[index];
+    (size > max_size || size * fps > max_rate * 1.001)
+        .then(|| format!("Level {level} is too low for {w}x{h} at {fps:.0} fps. Pick a higher level or Auto."))
+}
+
+/// Tune, profile and level, limited to what each encoder accepts.
+fn tuning(encoder: &str, preset: &PresetConfig) -> Vec<(&'static str, String)> {
+    let allowed = |value: &str, list: &[&str]| list.contains(&value).then(|| value.to_string());
+    let nvenc = encoder.ends_with("_nvenc");
+    let (tunes, profiles): (&[&str], &[&str]) = match encoder {
+        "libx264" => (&["film", "animation", "grain", "stillimage", "fastdecode", "zerolatency"], &["baseline", "main", "high"]),
+        "libx265" => (&["grain", "animation", "fastdecode", "zerolatency"], &["main", "main10"]),
+        "h264_nvenc" => (&["hq", "ll", "ull", "lossless"], &["baseline", "main", "high"]),
+        "hevc_nvenc" => (&["hq", "ll", "ull", "lossless"], &["main", "main10"]),
+        "av1_nvenc" => (&["hq", "ll", "ull", "lossless"], &[]),
+        _ => (&[], &[]),
+    };
+    let mut out = Vec::new();
+    if let Some(tune) = allowed(&preset.tune, tunes) {
+        out.push(("-tune", tune));
+    }
+    let ten_bit = preset.pixel_format == "yuv420p10le";
+    // A profile that cannot carry the chosen bit depth is left to the encoder.
+    let fits_depth = if ten_bit { preset.profile == "main10" } else { preset.profile != "main10" };
+    if let Some(profile) = allowed(&preset.profile, profiles).filter(|_| fits_depth) {
+        out.push(("-profile:v", profile));
+    }
+    if let Some(level) = valid_level(&preset.level).filter(|_| nvenc || encoder == "libx264") {
+        // NVENC names whole levels "5", not "5.0".
+        out.push(("-level:v", if nvenc { level.trim_end_matches(".0").to_string() } else { level.to_string() }));
+    }
+    out
+}
+
+/// Parses "key=value:key=value", dropping anything that is not a plain option.
+fn advanced_options(text: &str) -> Vec<(String, String)> {
+    text.split(':')
+        .filter_map(|part| {
+            let (key, value) = part.trim().split_once('=')?;
+            let (key, value) = (key.trim(), value.trim());
+            let plain_key = !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+            let plain_value = !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric() || "-_.,+".contains(c));
+            (plain_key && plain_value).then(|| (key.to_string(), value.to_string()))
+        })
+        .collect()
+}
+
+fn join_options(options: &[(String, String)]) -> String {
+    options.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(":")
+}
+
 /// Rough size model for constant-quality encodes (the preview sample gives a measured figure).
 fn estimate_quality_bitrate(codec: &str, crf: u32, w: u32, h: u32, fps: f64, source: u64) -> f64 {
     let pixels = f64::from(w.max(2)) * f64::from(h.max(2));
@@ -162,6 +237,9 @@ struct AudioOut {
     /// None = stream copy.
     encode: Option<(String, u32)>,
     estimate_bps: f64,
+    channels: Option<u32>,
+    sample_rate: Option<u32>,
+    filters: Vec<String>,
 }
 
 pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) -> Result<Plan, String> {
@@ -206,20 +284,73 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
             continue;
         }
         let source_bps = if track.bitrate > 0 { track.bitrate as f64 } else { 160_000.0 };
-        let aac = |kbps: u32| AudioOut { index: track.index, encode: Some(("aac".into(), kbps)), estimate_bps: f64::from(kbps) * 1000.0 };
+        let settings = job.audio_settings.get(&track.index).filter(|_| !remux);
+        let channels = settings.map(|s| s.channels).filter(|c| *c > 0);
+        let gain = settings.map_or(0.0, |s| s.gain_db);
+        let drc = settings.map_or(0.0, |s| s.drc.clamp(0.0, 4.0));
+        let sample_rate = settings.map(|s| s.sample_rate).filter(|r| *r > 0);
+        let bitrate = settings.map(|s| s.bitrate).filter(|b| *b > 0).unwrap_or(preset.audio_bitrate_kbps);
+        let chosen = settings.map(|s| s.codec.as_str()).filter(|c| !c.is_empty() && *c != "default");
+        let processed = gain.abs() > 0.05 || drc > 0.0 || sample_rate.is_some() || channels.is_some();
+        let plain = |encode: Option<(String, u32)>, estimate_bps: f64| AudioOut {
+            index: track.index, encode, estimate_bps, channels, sample_rate, filters: Vec::new(),
+        };
+        let aac = |kbps: u32| plain(Some(("aac".into(), kbps)), f64::from(kbps) * 1000.0);
         let fits = audio_fits(&track.codec, ext);
-        let out = if ext == "mov" && preset.video_codec == "prores" && !remux {
-            AudioOut { index: track.index, encode: Some(("pcm_s16le".into(), 0)), estimate_bps: f64::from(track.channels.max(1)) * 768_000.0 }
-        } else if preset.audio_mode == "aac" || preset.audio_channels.is_some() {
-            aac(preset.audio_bitrate_kbps)
+        let mut out = if let Some(codec) = chosen.filter(|c| *c != "copy") {
+            let name = match codec { "mp3" => "libmp3lame", "opus" => "libopus", "ac3" => "ac3", "eac3" => "eac3", "flac" => "flac", _ => "aac" };
+            let allowed = match ext {
+                "mp4" => true,
+                "mov" => matches!(codec, "aac" | "ac3" | "mp3"),
+                _ => true,
+            };
+            if !allowed {
+                warn(&mut warnings, "audio_codec", true, format!("{codec} audio cannot be put in .{ext}. Pick another codec for that track."));
+            }
+            let kbps = if codec == "flac" { 0 } else { bitrate };
+            let mut out = plain(Some((name.into(), kbps)), if kbps == 0 { 900_000.0 } else { f64::from(kbps) * 1000.0 });
+            // Each codec has limits of its own.
+            if codec == "mp3" && out.channels.unwrap_or(track.channels) > 2 {
+                out.channels = Some(2);
+            }
+            if codec == "opus" {
+                out.sample_rate = Some(48_000);
+                if out.channels.unwrap_or(track.channels) == 6 {
+                    out.filters.push("aformat=channel_layouts=5.1".into());
+                }
+            }
+            if matches!(codec, "mp3" | "ac3" | "eac3") && out.sample_rate.is_some_and(|r| r > 48_000) {
+                out.sample_rate = Some(48_000);
+            }
+            out
+        } else if ext == "mov" && preset.video_codec == "prores" && !remux {
+            plain(Some(("pcm_s16le".into(), 0)), f64::from(track.channels.max(1)) * 768_000.0)
+        } else if chosen == Some("copy") {
+            if !fits {
+                incompatible.push(track.codec.clone());
+            }
+            if processed {
+                warn(&mut warnings, "copy_untouched", false, "A passed-through track ignores its mixdown, sample rate, gain and compression.");
+            }
+            AudioOut { index: track.index, encode: None, estimate_bps: source_bps, channels: None, sample_rate: None, filters: Vec::new() }
+        } else if preset.audio_mode == "aac" || preset.audio_channels.is_some() || processed {
+            aac(bitrate)
         } else if fits {
-            AudioOut { index: track.index, encode: None, estimate_bps: source_bps }
+            plain(None, source_bps)
         } else if preset.audio_mode == "copy" {
             incompatible.push(track.codec.clone());
-            AudioOut { index: track.index, encode: None, estimate_bps: source_bps }
+            plain(None, source_bps)
         } else {
-            aac(preset.audio_bitrate_kbps)
+            aac(bitrate)
         };
+        if out.encode.is_some() {
+            if drc > 0.0 {
+                out.filters.push(format!("acompressor=threshold=0.1:ratio={:.1}:attack=20:release=250:makeup={:.1}", 1.0 + drc * 1.5, 1.0 + drc * 0.4));
+            }
+            if gain.abs() > 0.05 {
+                out.filters.push(format!("volume={gain:.1}dB"));
+            }
+        }
         audio.push(out);
     }
     if !incompatible.is_empty() {
@@ -240,6 +371,7 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
         }
         for a in &mut audio {
             a.encode = Some(("aac".into(), per_track));
+            a.sample_rate = None;
             a.estimate_bps = f64::from(per_track) * 1000.0;
         }
         let audio_bps: f64 = audio.iter().map(|a| a.estimate_bps).sum();
@@ -334,12 +466,25 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
     let mut out_w = first.width;
     let mut out_h = first.height;
     if !copy_video {
+        if preset.detelecine {
+            filters.push("fieldmatch,yadif=deint=interlaced,decimate".into());
+        }
         if preset.deinterlace {
-            filters.push("yadif".into());
+            filters.push(if preset.interlace_detect { "idet,yadif=deint=interlaced" } else { "yadif" }.into());
         }
         match preset.denoise.as_str() {
             "light" => filters.push("hqdn3d=2:1.5:3:3".into()),
             "strong" => filters.push("hqdn3d=6:4:8:8".into()),
+            _ => {}
+        }
+        match preset.deblock.as_str() {
+            "light" => filters.push("deblock=filter=weak:block=4".into()),
+            "strong" => filters.push("deblock=filter=strong:block=4:alpha=0.12:beta=0.07:gamma=0.06:delta=0.05".into()),
+            _ => {}
+        }
+        match preset.chroma_smooth.as_str() {
+            "light" => filters.push("chromanr=thres=20:sizew=5:sizeh=5".into()),
+            "strong" => filters.push("chromanr=thres=45:sizew=9:sizeh=9".into()),
             _ => {}
         }
         if burn.is_some_and(|s| !s.bitmap) {
@@ -354,7 +499,23 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
             out_h = (first.height - c.top - c.bottom) / 2 * 2;
             filters.push(format!("crop={out_w}:{out_h}:{}:{}", c.left, c.top));
         }
+        let custom = (preset.scale_width.filter(|v| *v >= 16), preset.scale_height.filter(|v| *v >= 16));
+        // A custom size wins over the height limit, except when a target size had to shrink the picture.
+        let custom = if preset.mode == Mode::Target && max_height.is_some() { (None, None) } else { custom };
+        let even = |v: f64| ((v / 2.0).round() as u32).max(8) * 2;
         match max_height {
+            _ if custom != (None, None) => {
+                let (w, h) = match custom {
+                    (Some(w), Some(h)) => (even(f64::from(w)), even(f64::from(h))),
+                    (Some(w), None) => (even(f64::from(w)), even(f64::from(out_h) * f64::from(w) / f64::from(out_w.max(1)))),
+                    (None, h) => {
+                        let h = h.unwrap_or(out_h);
+                        (even(f64::from(out_w) * f64::from(h) / f64::from(out_h.max(1))), even(f64::from(h)))
+                    }
+                };
+                (out_w, out_h) = (w.min(8192), h.min(8192));
+                filters.push(format!("scale={out_w}:{out_h}"));
+            }
             Some(h) if h > 0 && h < out_h => {
                 out_w = (f64::from(out_w) * f64::from(h) / f64::from(out_h) / 2.0).round() as u32 * 2;
                 out_h = h / 2 * 2;
@@ -382,9 +543,54 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
         if preset.grayscale {
             filters.push("hue=s=0".into());
         }
-        // Only ever lowers the rate; inventing frames would just bloat the file.
-        if let Some(fps) = preset.fps.filter(|f| *f > 0 && f64::from(*f) < first.fps - 0.5) {
-            filters.push(format!("fps={fps}"));
+        if preset.colorspace != "source" {
+            // Untagged video is assumed to follow the usual convention for its size.
+            let from = match first.color_space.as_str() {
+                "bt709" => "bt709",
+                "smpte170m" => "smpte170m",
+                "bt470bg" => "bt470bg",
+                "bt2020nc" | "bt2020c" => "bt2020",
+                _ if first.height >= 720 => "bt709",
+                _ => "smpte170m",
+            };
+            if matches!(preset.colorspace.as_str(), "bt709" | "smpte170m" | "bt2020") && preset.colorspace != from {
+                filters.push(format!("colorspace=all={}:iall={from}", preset.colorspace));
+            }
+        }
+        let source_range = if first.color_range == "pc" || first.pix_fmt.starts_with("yuvj") { "pc" } else { "tv" };
+        let wanted_range = match preset.color_range.as_str() { "limited" => Some("tv"), "full" => Some("pc"), _ => None };
+        if let Some(range) = wanted_range {
+            if range != source_range {
+                filters.push(format!("scale=in_range={source_range}:out_range={range}"));
+            }
+        }
+        let b = &preset.border;
+        if b.top + b.bottom + b.left + b.right > 0 {
+            let colour = preset.border_color.strip_prefix('#').filter(|c| c.len() == 6 && c.chars().all(|c| c.is_ascii_hexdigit())).unwrap_or("000000");
+            let (w, h) = ((out_w + b.left + b.right).div_ceil(2) * 2, (out_h + b.top + b.bottom).div_ceil(2) * 2);
+            filters.push(format!("pad={w}:{h}:{}:{}:color=0x{colour}", b.left, b.top));
+            (out_w, out_h) = (w, h);
+        }
+        match preset.par.as_str() {
+            "square" => filters.push("scale=trunc(iw*sar/2)*2:ih,setsar=1".into()),
+            "custom" if preset.par_num > 0 && preset.par_den > 0 => filters.push(format!("setsar={}/{}", preset.par_num, preset.par_den)),
+            _ => {}
+        }
+        // Without "constant" the rate is only ever lowered; inventing frames would just bloat the file.
+        if !preset.constant_fps {
+            if let Some(fps) = preset.fps.filter(|f| *f > 0 && f64::from(*f) < first.fps - 0.5) {
+                filters.push(format!("fps={fps}"));
+            }
+        }
+    }
+    // Set on the output rather than as a filter, so frames can stay on the GPU.
+    let constant_rate = (!copy_video && preset.constant_fps)
+        .then(|| preset.fps.map(f64::from).unwrap_or(first.fps))
+        .filter(|f| *f > 0.0);
+    if !copy_video {
+        let rate = constant_rate.unwrap_or_else(|| preset.fps.map_or(first.fps, |f| first.fps.min(f64::from(f))));
+        if let Some(message) = level_problem(&preset.video_codec, &preset.level, out_w, out_h, rate) {
+            warn(&mut warnings, "level_too_low", true, message);
         }
     }
 
@@ -432,6 +638,9 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
     let mut audio_codec_args: Vec<String> = Vec::new();
 
     if filter_merge {
+        if !job.audio_settings.is_empty() {
+            warn(&mut warnings, "merge_ignores_tracks", false, "Per-track audio settings are not used when merged clips have to be re-encoded.");
+        }
         let (w, h) = (first.width / 2 * 2, first.height / 2 * 2);
         let fps = if first.fps > 0.0 { first.fps } else { 30.0 };
         let has_audio = !audio.is_empty() && media.iter().any(|m| !m.audio.is_empty());
@@ -517,11 +726,15 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
                     if *kbps > 0 {
                         audio_codec_args.extend([format!("-b:a:{n}"), format!("{kbps}k")]);
                     }
-                    if !audio_filters.is_empty() {
-                        audio_codec_args.extend([format!("-filter:a:{n}"), audio_filters.join(",")]);
+                    let chain: Vec<String> = audio_filters.iter().chain(&a.filters).cloned().collect();
+                    if !chain.is_empty() {
+                        audio_codec_args.extend([format!("-filter:a:{n}"), chain.join(",")]);
                     }
-                    if let Some(ch) = preset.audio_channels {
+                    if let Some(ch) = a.channels.or(preset.audio_channels) {
                         audio_codec_args.extend([format!("-ac:a:{n}"), ch.to_string()]);
+                    }
+                    if let Some(rate) = a.sample_rate {
+                        audio_codec_args.extend([format!("-ar:a:{n}"), rate.to_string()]);
                     }
                 }
             }
@@ -566,10 +779,9 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
             } else {
                 let crf = preset.crf.to_string();
                 if encoder.ends_with("_nvenc") {
-                    // NVENC spends more bits than x264/x265 at the same number.
-                    let crf = (preset.crf + 3).min(51).to_string();
+                    // Passed through unchanged, so it means the same as HandBrake's CQ.
                     push("-rc", "vbr".into());
-                    push("-cq", crf);
+                    push("-cq", preset.crf.min(51).to_string());
                     push("-b:v", "0".into());
                 } else if encoder.ends_with("_qsv") {
                     push("-global_quality", crf);
@@ -588,11 +800,43 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
         if !zero_copy && (complex.is_none() || !filter_merge) {
             push("-pix_fmt", pix_fmt.into());
         }
+        for (key, value) in tuning(&encoder, preset) {
+            push(key, value);
+        }
+        if let Some(range) = match preset.color_range.as_str() { "limited" => Some("tv"), "full" => Some("pc"), _ => None } {
+            push("-color_range", range.into());
+        }
+        if preset.colorspace != "source" {
+            push("-colorspace", if preset.colorspace == "bt2020" { "bt2020nc".into() } else { preset.colorspace.clone() });
+        }
+        if let Some(rate) = constant_rate {
+            push("-fps_mode:v", "cfr".into());
+            push("-r:v", format!("{rate:.3}"));
+        }
+        let extra = advanced_options(&preset.advanced);
+        match encoder.as_str() {
+            "libx264" if !extra.is_empty() => push("-x264-params", join_options(&extra)),
+            "libsvtav1" if !extra.is_empty() => push("-svtav1-params", join_options(&extra)),
+            e if e.ends_with("_nvenc") => {
+                for (key, value) in &extra {
+                    v.extend([format!("-{key}:v"), value.clone()]);
+                }
+            }
+            _ => {}
+        }
+        let mut push = |k: &str, val: String| v.extend([k.to_string(), val]);
         if encoder == "libx265" {
             // A relative stats name (cwd = work dir) avoids "C:" clashing with x265's ':' separator.
             let mut params = "log-level=error".to_string();
             if two_pass {
                 params.push_str(&format!(":pass={pass}:stats=x265.log"));
+            }
+            if let Some(level) = valid_level(&preset.level) {
+                params.push_str(&format!(":level-idc={level}"));
+            }
+            if !extra.is_empty() {
+                params.push(':');
+                params.push_str(&join_options(&extra));
             }
             push("-x265-params", params);
         } else if two_pass {

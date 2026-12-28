@@ -19,6 +19,7 @@ export default function Splash() {
   }, [])
   useEffect(() => {
     if (!leaving) return
+    useStore.getState().set({ booted: true })
     const t = setTimeout(() => setGone(true), 550)
     return () => clearTimeout(t)
   }, [leaving])
@@ -26,7 +27,7 @@ export default function Splash() {
   if (gone) return null
   return (
     <div data-tauri-drag-region className={`fixed inset-0 z-[60] flex flex-col items-center justify-center gap-4 transition-all duration-500 ${leaving ? 'pointer-events-none scale-105 opacity-0' : ''}`} style={{ background: 'var(--bg)' }}>
-      <svg viewBox="0 0 100 100" className="size-28" fill="none" strokeLinecap="round">
+      <svg viewBox="0 0 100 100" className="breathe size-28" fill="none" strokeLinecap="round">
         <defs>
           <linearGradient id="gb" x1="0" y1="0" x2="1" y2="1">
             <stop offset="0" stopColor="#38bdf8" />

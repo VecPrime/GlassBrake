@@ -86,7 +86,7 @@ function Card({ item }: { item: QueueItem }) {
         {item.status === 'cancelled' && <p className="mt-1 text-slate-400">Cancelled. The partial file was removed.</p>}
         {item.status === 'done' && (
           <p className="mt-1 flex items-center gap-1 text-emerald-400">
-            <CheckCircle2 className="size-3.5" /> Done{item.result?.replaced && ' · original moved to Recycle Bin'}
+            <CheckCircle2 className="done-pop size-3.5" /> Done{item.result?.replaced && ' · original moved to Recycle Bin'}
             {item.result?.note && <span className="text-amber-300"> · {item.result.note}</span>}
           </p>
         )}
@@ -149,7 +149,7 @@ export default function Queue({ dragging }: { dragging: boolean }) {
       )}
       {items.length === 0 ? (
         <div className={`glass spring flex flex-1 flex-col items-center justify-center rounded-2xl !border-dashed ${dragging ? 'scale-[1.01] !bg-sky-400/10' : ''}`}>
-          {loading ? <Loader2 className="size-10 animate-spin text-sky-400" /> : <Upload className="size-10 text-sky-400" />}
+          {loading ? <Loader2 className="size-10 animate-spin text-sky-400" /> : <Upload className="float size-10 text-sky-400" />}
           <p className="mt-4 text-lg font-medium">{loading ? 'Analyzing…' : 'Drop videos or folders to analyze & compress'}</p>
           <p className="mt-1 text-slate-400">Nothing is changed until you press Start Queue.</p>
           <div className="mt-5 flex gap-2">

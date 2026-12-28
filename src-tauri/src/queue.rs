@@ -186,6 +186,11 @@ async fn run_job(
     queue.produced.lock().unwrap().extend([part.0.clone(), target.clone()]);
 
     let caps = state.capabilities(app).await?;
+    let mut job = job.clone();
+    if let [only] = media.as_slice() {
+        state.auto_crop(app, only, &mut job.preset).await;
+    }
+    let job = &job;
     let limit = job.preset.target_size_mb.filter(|_| job.preset.mode == Mode::Target).map(|mb| (mb * MB) as u64);
     let mut scale = 1.0;
     let mut software_only = false;

@@ -26,7 +26,7 @@ function useAnalysis() {
         if (item.analysis || item.analysisError || item.status !== 'idle') continue
         const stale = () => {
           const now = useStore.getState().items.find((i) => i.id === item.id)
-          return !now || now.preset !== item.preset || now.clips !== item.clips || now.subtitles !== item.subtitles || now.audioTracks !== item.audioTracks
+          return !now || now.preset !== item.preset || now.clips !== item.clips || now.subtitles !== item.subtitles || now.audioTracks !== item.audioTracks || now.audioSettings !== item.audioSettings
         }
         try {
           const analysis = await api.analyzeJob(toJob(item, { outputDir, engine, replaceOriginal, nameTemplate }))
@@ -44,6 +44,9 @@ export default function App() {
   const [dragging, setDragging] = useState(false)
   useAnalysis()
   useRipple()
+  const booted = useStore((s) => s.booted)
+  const animations = useStore((s) => s.settings.animations)
+  useEffect(() => void (document.documentElement.dataset.motion = animations ? 'on' : 'off'), [animations])
 
   useEffect(() => {
     const off = connectEvents()
@@ -67,13 +70,18 @@ export default function App() {
   return (
     <div className="relative flex h-full flex-col gap-3 p-3 pt-0">
       <Backdrop />
-      <TopBar />
-      <UpdateBanner />
-      <div className="flex min-h-0 flex-1 gap-3">
-        <Queue dragging={dragging} />
-        <Inspector />
-      </div>
-      <BottomBar />
+      {/* Mounted only after the loading screen, so the entrance is actually seen. */}
+      {booted && (
+        <>
+          <div className="enter-top relative z-20"><TopBar /></div>
+          <UpdateBanner />
+          <div className="flex min-h-0 flex-1 gap-3">
+            <div className="enter-left flex min-w-0 flex-1 flex-col"><Queue dragging={dragging} /></div>
+            <div className="enter-right flex min-h-0"><Inspector /></div>
+          </div>
+          <div className="enter-bottom"><BottomBar /></div>
+        </>
+      )}
       <PreviewModal />
       <CloseDialog />
       <PowerDialog />

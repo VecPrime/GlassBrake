@@ -228,6 +228,53 @@ pub async fn thumbnail(app: &AppHandle, path: &str, time: f64, width: u32) -> Re
     data_url(&out, "image/jpeg")
 }
 
+/// Reads "crop=w:h:x:y" suggestions and returns the edges that are black in every one of them.
+fn parse_crop(log: &str, width: u32, height: u32) -> Option<Crop> {
+    let mut found: Option<Crop> = None;
+    for line in log.lines() {
+        let Some(rest) = line.split("crop=").nth(1) else { continue };
+        let n: Vec<u32> = rest.split_whitespace().next()?.split(':').filter_map(|v| v.parse().ok()).collect();
+        let [w, h, x, y] = n[..] else { continue };
+        if w == 0 || h == 0 || x + w > width || y + h > height {
+            continue;
+        }
+        let crop = Crop { left: x, top: y, right: width - x - w, bottom: height - y - h };
+        found = Some(match found {
+            None => crop,
+            Some(c) => Crop { left: c.left.min(crop.left), top: c.top.min(crop.top), right: c.right.min(crop.right), bottom: c.bottom.min(crop.bottom) },
+        });
+    }
+    found
+}
+
+/// Looks for black bars at several points of the video.
+pub async fn detect_crop(app: &AppHandle, media: &MediaInfo) -> Crop {
+    let mut log = String::new();
+    for i in 0..6 {
+        let at = media.duration * (f64::from(i) + 0.5) / 6.0;
+        let at = format!("{at:.3}");
+        let args = ["-hide_banner", "-nostdin", "-ss", &at, "-i", &media.path, "-frames:v", "8", "-vf",
+            "cropdetect=limit=24:round=2:reset=0", "-an", "-sn", "-f", "null", "-"];
+        let Ok(command) = app.shell().sidecar("ffmpeg") else { break };
+        if let Ok(out) = command.args(args).output().await {
+            // The last suggestion of each run has seen the most frames.
+            if let Some(line) = String::from_utf8_lossy(&out.stderr).lines().rev().find(|l| l.contains("crop=")) {
+                log.push_str(line);
+                log.push('\n');
+            }
+        }
+    }
+    let crop = parse_crop(&log, media.width, media.height).unwrap_or_default();
+    // Slivers are noise, and removing most of the picture means a dark scene fooled the detector.
+    let clean = |v: u32| if v < 4 { 0 } else { v };
+    let crop = Crop { top: clean(crop.top), bottom: clean(crop.bottom), left: clean(crop.left), right: clean(crop.right) };
+    if crop.left + crop.right > media.width / 2 || crop.top + crop.bottom > media.height / 2 {
+        Crop::default()
+    } else {
+        crop
+    }
+}
+
 /// Encodes a 5 second sample and returns matching frames from the source and the sample.
 pub async fn preview(
     app: &AppHandle,
@@ -247,6 +294,7 @@ pub async fn preview(
         inputs: vec![JobInput { path: media.path.clone(), trim_start: Some(start), trim_end: Some(start + length) }],
         preset: preset.clone(),
         audio_tracks: None,
+        audio_settings: HashMap::new(),
         subtitles: media.subtitles.iter().map(|s| (s.index, "off".to_string())).collect(),
         output_dir: None,
         replace_original: false,
@@ -312,7 +360,14 @@ pub async fn preview(
 
 #[cfg(test)]
 mod tests {
-    use super::Progress;
+    use super::{parse_crop, Progress};
+
+    #[test]
+    fn keeps_only_edges_black_everywhere() {
+        let log = "x crop=1920:800:0:140\ny crop=1920:808:0:136\n";
+        let c = parse_crop(log, 1920, 1080).unwrap();
+        assert_eq!((c.top, c.bottom, c.left, c.right), (136, 136, 0, 0));
+    }
 
     #[test]
     fn parses_progress_blocks() {

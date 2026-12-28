@@ -124,6 +124,8 @@ pub fn parse_probe(path: &str, size_on_disk: u64, json: &[u8]) -> Result<MediaIn
         video_codec: text(&video["codec_name"]),
         pix_fmt: text(&video["pix_fmt"]),
         hdr: matches!(video["color_transfer"].as_str(), Some("smpte2084" | "arib-std-b67")),
+        color_space: text(&video["color_space"]),
+        color_range: text(&video["color_range"]),
         size_bytes: size_on_disk,
         ..Default::default()
     };

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Cpu, ImagePlus, RefreshCw, Zap } from 'lucide-react'
 import Modal from './Modal'
 import ThemeToggle from './ThemeToggle'
-import { Segmented } from './controls'
+import { Segmented, Switch } from './controls'
 import { api, pickFolder } from '../lib/api'
 import { SWATCHES, useWallpaper } from '../lib/appearance'
 import { PRESETS } from '../lib/presets'
@@ -61,7 +61,10 @@ function Appearance() {
         <span>{theme === 'light' ? 'Light mode' : 'Dark mode'}</span>
         <ThemeToggle />
       </div>
-      <p className="mt-4 mb-2 text-slate-400">Background colour</p>
+      <div className="mt-2">
+        <Switch label="Animations" hint="Entrances, ripples and movement" on={settings.animations} onChange={(animations) => saveSettings({ animations })} />
+      </div>
+      <p className="mt-3 mb-2 text-slate-400">Background colour</p>
       <div className="flex flex-wrap items-center gap-2">
         {SWATCHES[theme].map((c) => (
           <button key={c} aria-label={`Background ${c}`} onClick={() => colour(c)} style={{ background: c }}
