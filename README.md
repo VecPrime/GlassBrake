@@ -20,6 +20,10 @@ A HandBrake-inspired transcoder and batch photo compressor for Windows.
 | | |
 |---|---|
 | ⚡ **GPU encoding** | NVIDIA NVENC, AMD AMF and Intel Quick Sync, detected automatically. Switch to CPU in Settings. |
+| 🎬 **Premiere Ready** | Point it at a folder and it queues only the videos Premiere Pro cannot open, as H.264. |
+| 📏 **Measured sizes** | Encodes a few seconds of each video to show a real estimate, and can hold the copy under the original's size. |
+| ✅ **No double work** | Videos that already have an H.264 copy are marked and skipped. |
+| ⏱️ **Queue at a glance** | Finish time, low disk space warning, a notification when done, drag to reorder, and the queue is still there after a restart. |
 | 🎯 **Target file size** | Fit a clip into 10, 25, 50, 100 MB or any size you type. |
 | 🪶 **Lossless remux** | Change the container without touching the video. |
 | 📊 **Bloat score** | Scan a folder and queue only the files that are wasting space. |
@@ -28,7 +32,7 @@ A HandBrake-inspired transcoder and batch photo compressor for Windows.
 | ✂️ **Trim, merge, filters** | Detelecine, deblock, denoise, sharpen, rotate, automatic crop, constant frame rate and loudness. |
 | 🛠️ **HandBrake-level control** | Encoder tune, profile and level, colour range and space, custom size, borders, and per-track audio. |
 | 👀 **Watch folder** | Drop a video in and it encodes itself. |
-| 🎨 **Make it yours** | Light and dark modes, any background colour, or a picture or GIF. |
+| 🎨 **Make it yours** | Light and dark modes, any background colour, or a picture or GIF, with buttons and highlights matched to it. |
 | 🔄 **Auto-update** | New versions are offered inside the app. |
 
 ## Photo mode
@@ -67,6 +71,7 @@ FFmpeg is included. There is nothing else to install.
 | Topic | Behavior |
 |---|---|
 | Quality number | On a graphics card it is passed through as CQ, the same as in HandBrake. |
+| Keep smaller than original | On by default. Caps the bitrate at 75% of the source, so busy scenes can lose a little quality. Turn it off for the full quality setting, which can make an H.264 copy of an AV1 video larger. |
 | Speed | **Turbo** and **Fast** are quickest. **Best** gives smaller files and takes longer. CPU encoding is far slower than GPU. |
 | GPU drivers | If the GPU is not used, Settings says why. Updating the graphics driver is the usual fix. |
 | Target size | Decimal MB with a 5% margin. If a result comes out over, it is redone at a lower bitrate. |

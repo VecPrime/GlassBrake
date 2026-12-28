@@ -9,7 +9,7 @@ const base: PresetConfig = {
   constantFps: false, autoCrop: false, detelecine: false, interlaceDetect: false, deblock: 'off', chromaSmooth: 'off',
   colorspace: 'source', colorRange: 'source', tune: '', profile: '', level: '', advanced: '',
   par: 'source', parNum: 1, parDen: 1, scaleWidth: null, scaleHeight: null,
-  border: { top: 0, bottom: 0, left: 0, right: 0 }, borderColor: '#000000',
+  border: { top: 0, bottom: 0, left: 0, right: 0 }, borderColor: '#000000', capToSource: true,
 }
 
 export const PRESETS: { name: string; hint: string; config: PresetConfig }[] = [
@@ -21,6 +21,7 @@ export const PRESETS: { name: string; hint: string; config: PresetConfig }[] = [
   { name: 'Discord 25MB', hint: 'Auto target size', config: { ...base, id: 'discord25', mode: 'target', videoCodec: 'h264', targetSizeMb: 25 } },
   { name: 'Creator / Edit', hint: 'All-intra, fast seek', config: { ...base, id: 'creator', videoCodec: 'h264', container: 'mov', crf: 16, speed: 'fast', allIntra: true, } },
   { name: 'Dkay', hint: 'H.264, works in Premiere', config: { ...base, id: 'dkay', videoCodec: 'h264', crf: 20, speed: 'slow', fps: 60, constantFps: true } },
+  { name: 'Premiere Ready', hint: 'H.264, keeps frame rate', config: { ...base, id: 'premiere', videoCodec: 'h264', crf: 20, speed: 'slow', constantFps: true } },
   { name: 'Target Size', hint: 'Pick any MB', config: { ...base, id: 'target', mode: 'target', videoCodec: 'h264', targetSizeMb: 50 } },
 ]
 

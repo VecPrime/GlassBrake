@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { listen } from '@tauri-apps/api/event'
-import { api, toJob } from './api'
+import { api, pickFolder, toJob } from './api'
 import { complete, presetById, type SavedPreset } from './presets'
 import type { Capabilities, MediaInfo, PostAction, PresetConfig, Progress, QueueItem, Result } from './types'
 
@@ -8,6 +8,9 @@ interface Settings {
   mode: 'video' | 'photo'
   engine: 'gpu' | 'cpu'
   animations: boolean
+  notify: boolean
+  /** Accent colours follow the background picture or colour. */
+  matchColors: boolean
   nameTemplate: string
   theme: 'dark' | 'light'
   /** Background colour per theme. */
@@ -24,7 +27,7 @@ interface Settings {
 
 const SETTINGS_KEY = 'glassbrake.settings'
 const defaults: Settings = {
-  mode: 'video', engine: 'gpu', animations: true, nameTemplate: '', theme: 'dark', background: { dark: '#080b14', light: '#e9eef8' }, dim: 55,
+  mode: 'video', engine: 'gpu', animations: true, notify: true, matchColors: true, nameTemplate: '', theme: 'dark', background: { dark: '#080b14', light: '#e9eef8' }, dim: 55,
   customPresets: [],
   concurrency: 1, outputDir: null, replaceOriginal: false, preset: presetById('balanced'),
   watchFolder: null, watchPreset: 'balanced',
@@ -71,14 +74,49 @@ interface State {
   start: (only?: string[]) => Promise<void>
   cancelAll: () => Promise<void>
   togglePause: () => Promise<void>
+  /** Converts only what Premiere Pro cannot open. */
+  premiereReady: () => Promise<void>
+  /** Puts one item where another is, both on screen and in the waiting queue. */
+  move: (id: string, over: string) => void
 }
 
 export const editable = (i: QueueItem) => i.status !== 'queued' && i.status !== 'running'
 export const ready = (i: QueueItem) =>
   i.included && (i.status === 'idle' || i.status === 'error' || i.status === 'cancelled') && !i.analysis?.warnings.some((w) => w.blocking)
 
+const UNFRIENDLY_CODECS = ['av1', 'vp9', 'vp8']
+const UNFRIENDLY_FILES = /\.(mkv|webm|flv)$/i
+export const needsPremiere = (i: QueueItem) =>
+  i.clips.some((c) => UNFRIENDLY_CODECS.includes(c.media.videoCodec) || UNFRIENDLY_FILES.test(c.media.path))
+
+/** Marks videos that were converted before, and leaves them out of the next run. */
+async function markConverted(added: QueueItem[]) {
+  const check = added.filter((i) => i.clips[0].media.videoCodec !== 'h264')
+  if (!check.length) return
+  const sources = check.map((i) => ({ path: i.clips[0].media.path, duration: i.clips[0].media.duration }))
+  const found = await api.findConverted(sources, useStore.getState().settings.outputDir)
+  const hits = new Map(check.flatMap((i, n) => (found[n] ? [[i.id, found[n]!] as const] : [])))
+  if (!hits.size) return
+  useStore.setState({
+    items: useStore.getState().items.map((i) =>
+      hits.has(i.id) && i.status === 'idle' ? { ...i, converted: hits.get(i.id), included: false } : i),
+  })
+}
+
+/** Thumbnails load one at a time so they do not compete with encodes. */
+async function loadThumbs(items: QueueItem[]) {
+  for (const item of items) {
+    const { path, duration } = item.clips[0].media
+    try {
+      useStore.getState().update(item.id, { thumb: await api.thumbnail(path, duration * 0.1) })
+    } catch {
+      /* the card shows a placeholder */
+    }
+  }
+}
+
 /** Editing a finished or failed item makes it runnable again. */
-const reset = { status: 'idle' as const, log: undefined, result: undefined, error: undefined, progress: undefined, analysis: undefined, analysisError: undefined }
+const reset = { converted: undefined, status: 'idle' as const, log: undefined, result: undefined, error: undefined, progress: undefined, analysis: undefined, analysisError: undefined }
 
 let completedThisRun = 0
 let cancelledByUser = false
@@ -129,17 +167,9 @@ export const useStore = create<State>((set, get) => ({
         status: 'idle',
       }))
     set({ items: [...get().items, ...added] })
-    // Thumbnails load one at a time so they do not compete with encodes.
-    void (async () => {
-      for (const item of added) {
-        const { path, duration } = item.clips[0].media
-        try {
-          get().update(item.id, { thumb: await api.thumbnail(path, duration * 0.1) })
-        } catch {
-          /* the card shows a placeholder */
-        }
-      }
-    })()
+    void loadThumbs(added)
+    // The watch folder decides for itself what to run.
+    if (!preset) void markConverted(added).catch(() => {})
     return added
   },
 
@@ -233,6 +263,37 @@ export const useStore = create<State>((set, get) => ({
     await api.cancelAll()
   },
 
+  premiereReady: async () => {
+    if (!get().items.length) {
+      const folder = await pickFolder()
+      if (!folder) return
+      await get().addPaths([folder])
+    }
+    const items = get().items
+    await markConverted(items.filter((i) => i.status === 'idle' && !i.converted))
+    const preset = presetById('premiere')
+    let count = 0
+    set({
+      items: get().items.map((i) => {
+        if (!editable(i)) return i
+        if (!needsPremiere(i)) return { ...i, included: false, selected: false }
+        if (i.converted) return { ...i, included: false, selected: false }
+        count += 1
+        return { ...i, ...reset, preset, included: true, selected: false }
+      }),
+    })
+    if (!count) set({ error: 'Nothing here needs converting. Premiere Pro can use these files, or they already have an H.264 copy.' })
+  },
+
+  move: (id, over) => {
+    const items = [...get().items]
+    const from = items.findIndex((i) => i.id === id)
+    const to = items.findIndex((i) => i.id === over)
+    if (from < 0 || to < 0 || from === to) return
+    items.splice(to, 0, ...items.splice(from, 1))
+    set({ items })
+  },
+
   togglePause: async () => {
     const paused = !get().paused
     set({ paused })
@@ -265,6 +326,10 @@ function onIdle() {
   set({ paused: false })
   // Cancelling is a sign someone is at the keyboard, so never power off then.
   if (!completedThisRun || cancelledByUser) return
+  if (settings.notify) {
+    const failed = useStore.getState().items.filter((i) => i.status === 'error').length
+    void api.notify('GlassBrake: queue finished', `${completedThisRun} video${completedThisRun === 1 ? '' : 's'} done${failed ? `, ${failed} failed` : ''}`).catch(() => {})
+  }
   completedThisRun = 0
   if (postAction === 'sound') beep()
   if (postAction === 'open') void api.reveal(settings.outputDir ?? lastOutput ?? '')
@@ -303,4 +368,45 @@ export function connectEvents(): () => void {
     }),
   ]
   return () => subs.forEach((p) => void p.then((off) => off()))
+}
+
+const QUEUE_KEY = 'glassbrake.queue'
+
+/** Brings back the list from last time, then keeps saving it. */
+export async function keepQueue() {
+  let saved: QueueItem[] = []
+  try {
+    saved = JSON.parse(localStorage.getItem(QUEUE_KEY) ?? '[]')
+  } catch {
+    /* start empty */
+  }
+  if (saved.length) {
+    const paths = saved.flatMap((i) => [...i.clips.map((c) => c.media.path), i.result?.outputPath ?? ''])
+    const there = new Set((await api.existingFiles(paths)).flatMap((ok, n) => (ok ? [paths[n]] : [])))
+    const kept = saved.filter((i) =>
+      i.clips.every((c) => there.has(c.media.path)) || (i.status === 'done' && there.has(i.result?.outputPath ?? '')))
+    const restored = kept.map((i) => ({ ...i, preset: complete(i.preset), selected: false }))
+    useStore.setState({ items: [...restored, ...useStore.getState().items] })
+    const gone = saved.length - kept.length
+    if (gone) useStore.getState().set({ error: `${gone} file${gone === 1 ? ' from last time is' : 's from last time are'} no longer there.` })
+    void loadThumbs(restored)
+  }
+  let timer: number | undefined
+  useStore.subscribe((state, before) => {
+    if (state.items === before.items || timer !== undefined) return
+    timer = window.setTimeout(() => {
+      timer = undefined
+      // Anything interrupted by closing the app starts again from the beginning.
+      const items = useStore.getState().items.map((i) => ({
+        ...i, status: i.status === 'running' || i.status === 'queued' ? 'idle' : i.status,
+        thumb: undefined, log: undefined, progress: undefined, analysis: undefined, analysisError: undefined,
+        result: i.result && { ...i.result, log: '' },
+      }))
+      try {
+        localStorage.setItem(QUEUE_KEY, JSON.stringify(items))
+      } catch {
+        /* too large to keep */
+      }
+    }, 400)
+  })
 }

@@ -144,6 +144,9 @@ pub struct PresetConfig {
     pub border: Crop,
     /// #rrggbb
     pub border_color: String,
+    /// Hold the bitrate under the source's, so a converted copy does not come out bigger.
+    #[serde(default)]
+    pub cap_to_source: bool,
 }
 
 /// Settings for one audio track. Zero and "default" mean "follow the preset".
@@ -206,6 +209,7 @@ impl Default for PresetConfig {
             scale_width: None,
             scale_height: None,
             border: Crop::default(),
+            cap_to_source: false,
             border_color: "#000000".into(),
         }
     }

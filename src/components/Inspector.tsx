@@ -111,7 +111,7 @@ function Presets({ preset }: { preset: PresetConfig }) {
   const card = (name: string, hint: string, config: PresetConfig, remove?: () => void) => (
     <div key={config.id} className="group relative">
       <button onClick={() => editPreset(config, true)}
-        className={`btn !block h-full w-full !px-2.5 !py-2 text-left ${preset.id === config.id ? '!border-sky-400/70 !bg-sky-400/15 shadow-[0_0_18px_rgb(56_189_248/0.25)]' : ''}`}>
+        className={`btn !block h-full w-full !px-2.5 !py-2 text-left ${preset.id === config.id ? '!border-sky-400/70 !bg-sky-400/15 shadow-[0_0_18px_color-mix(in_oklab,var(--color-sky-400)_25%,transparent)]' : ''}`}>
         <span className="block truncate font-medium">{name}</span>
         <span className="block truncate text-[11px] text-slate-400">{hint}</span>
       </button>
@@ -199,6 +199,11 @@ function Video({ preset }: { preset: PresetConfig }) {
             <Field label="Frame timing"><Select preset={preset} name="constantFps" options={[[false, 'Peak (cap only)'], [true, 'Constant']]} /></Field>
             <Field label="Pixel format"><Select preset={preset} name="pixelFormat" options={[['yuv420p', '8-bit 4:2:0'], ['yuv420p10le', '10-bit 4:2:0']]} /></Field>
             <Field label="Colour range"><Select preset={preset} name="colorRange" options={[['source', 'Same as source'], ['limited', 'Limited'], ['full', 'Full']]} /></Field>
+            {preset.mode === 'quality' && codec !== 'prores' && !preset.allIntra && (
+              <div className="col-span-2">
+                <Switch label="Keep smaller than the original" hint="Caps the bitrate at 75% of the source" on={preset.capToSource} onChange={(capToSource) => editPreset({ capToSource })} />
+              </div>
+            )}
             {preset.mode === 'quality' && codec !== 'prores' && (
               <div className="col-span-2">
                 <Field label={`Constant quality (${gpu ? 'CQ' : 'CRF'}) ${preset.crf}. Lower is better.`}>

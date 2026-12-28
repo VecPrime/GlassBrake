@@ -358,6 +358,57 @@ pub async fn preview(
     })
 }
 
+/// Encodes a few seconds from around the video and scales the result up: a measured size, not a guess.
+pub async fn measure(
+    app: &AppHandle,
+    children: &Children,
+    caps: &HardwareCapabilities,
+    media: &MediaInfo,
+    job: &TranscodeJob,
+) -> Result<u64, String> {
+    const SAMPLE: f64 = 3.0;
+    let Some(input) = job.inputs.first() else { return Err("No input".into()) };
+    let from = input.trim_start.unwrap_or(0.0).clamp(0.0, media.duration);
+    let to = input.trim_end.unwrap_or(media.duration).clamp(from, media.duration);
+    let length = to - from;
+    let windows: Vec<(f64, f64)> = if length <= SAMPLE * 4.0 {
+        vec![(from, to)]
+    } else {
+        [0.2, 0.5, 0.8].iter().map(|f| (from + length * f, from + length * f + SAMPLE)).collect()
+    };
+    let (mut bytes, mut seconds) = (0.0, 0.0);
+    let mut ceiling = None;
+    for (start, end) in windows {
+        let dir = WorkDir::new()?;
+        let output = dir.0.join(format!("sample.{}", output_extension(&job.preset)));
+        let mut sample = job.clone();
+        sample.inputs = vec![JobInput { path: input.path.clone(), trim_start: Some(start), trim_end: Some(end) }];
+        let mut attempt = true;
+        loop {
+            let ctx = PlanContext { caps, output: output.clone(), bitrate_scale: 1.0, budget_duration: Some(media.duration), allow_zero_copy: attempt };
+            let plan = build_plan(std::slice::from_ref(media), &sample, &ctx)?;
+            if let Some(w) = plan.blocking() {
+                return Err(w.message.clone());
+            }
+            let cancel = AtomicBool::new(false);
+            let run = JobRun { app, children, id: Uuid::new_v4(), cancel: &cancel, log: Mutex::default() };
+            ceiling = plan.ceiling_bytes.map(|b| (b, plan.duration.max(0.001)));
+            match run.execute(&plan, &dir.0).await {
+                Ok(()) => break,
+                Err(_) if attempt && plan.zero_copy => attempt = false,
+                Err(RunError::Failed(m)) => return Err(m),
+                Err(RunError::Cancelled) => return Err("Cancelled".into()),
+            }
+        }
+        bytes += std::fs::metadata(&output).map_err(|e| e.to_string())?.len() as f64;
+        seconds += end - start;
+    }
+    let total: f64 = job.inputs.iter().map(|i| i.trim_end.unwrap_or(media.duration) - i.trim_start.unwrap_or(0.0)).sum();
+    let scaled = (bytes * total / seconds.max(0.001)) as u64;
+    // The ceiling was worked out for one sample window; rescale it to the whole video.
+    Ok(ceiling.map_or(scaled, |(bytes, window)| scaled.min((bytes as f64 * total / window) as u64)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{parse_crop, Progress};

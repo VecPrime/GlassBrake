@@ -53,6 +53,7 @@ export interface PresetConfig {
   scaleHeight: number | null
   border: { top: number; bottom: number; left: number; right: number }
   borderColor: string
+  capToSource: boolean
 }
 
 export interface TrackSettings { codec: string; bitrate: number; channels: number; sampleRate: number; gainDb: number; drc: number }
@@ -62,7 +63,11 @@ export type SubMode = 'soft' | 'burn' | 'off'
 export interface Clip { media: MediaInfo; trimStart: number | null; trimEnd: number | null }
 
 export interface Warning { code: string; message: string; blocking: boolean }
-export interface Analysis { estimatedBytes: number; sourceBytes: number; duration: number; encoder: string; warnings: Warning[] }
+export interface Analysis { estimatedBytes: number; sourceBytes: number; duration: number; encoder: string; warnings: Warning[]
+  /** The size was measured from sample encodes, or could not be. */
+  measured?: boolean
+  /** Measuring failed, so the number is still a guess. */
+  rough?: boolean }
 export interface Progress { percent: number; fps: number; speed: number; etaSeconds: number | null
   outputBytes: number; currentPass: number; totalPasses: number; encoder: string }
 export interface Result { outputPath: string; outputBytes: number; outputCodec: string; sourceBytes: number; replaced: boolean; note: string | null; log: string }
@@ -85,6 +90,8 @@ export interface QueueItem {
   analysisError?: string
   progress?: Progress
   result?: Result
+  /** An H.264 version of this video that already exists. */
+  converted?: string
   error?: string
   log?: string
 }

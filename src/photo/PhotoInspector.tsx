@@ -38,7 +38,7 @@ export default function PhotoInspector() {
         <div className="stagger grid grid-cols-2 gap-1.5">
           {PHOTO_PRESETS.map((p) => (
             <button key={p.id} onClick={() => change({ ...p.set, preset: p.id })}
-              className={`btn !block !px-2.5 !py-2 text-left ${s.preset === p.id ? '!border-sky-400/70 !bg-sky-400/15 shadow-[0_0_18px_rgb(56_189_248/0.25)]' : ''}`}>
+              className={`btn !block !px-2.5 !py-2 text-left ${s.preset === p.id ? '!border-sky-400/70 !bg-sky-400/15 shadow-[0_0_18px_color-mix(in_oklab,var(--color-sky-400)_25%,transparent)]' : ''}`}>
               <span className="block truncate font-medium">{p.name}</span>
               <span className="block truncate text-[11px] text-slate-400">{p.hint}</span>
             </button>

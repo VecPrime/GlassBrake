@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import TopBar from './components/TopBar'
 import Queue from './components/Queue'
@@ -18,7 +18,8 @@ import UpdateBanner from './components/UpdateBanner'
 import PreviewModal from './components/PreviewModal'
 import { CloseDialog, PowerDialog } from './components/Dialogs'
 import { api, toJob } from './lib/api'
-import { connectEvents, useStore } from './lib/store'
+import { connectEvents, keepQueue, useStore } from './lib/store'
+import { keepPhotos } from './photo/store'
 
 /** Re-runs the backend planner whenever an item's settings change. */
 function useAnalysis() {
@@ -45,9 +46,40 @@ function useAnalysis() {
   }, [items, outputDir, engine, replaceOriginal, nameTemplate])
 }
 
+// Once per launch, not once per mount.
+let restored = false
+
+/** Replaces rough size guesses with measured ones, one video at a time, while nothing is encoding. */
+function useMeasurement() {
+  const items = useStore((s) => s.items)
+  const mode = useStore((s) => s.settings.mode)
+  const [turn, setTurn] = useState(0)
+  const busy = useRef(false)
+  useEffect(() => {
+    if (busy.current || mode !== 'video' || items.some((i) => i.status === 'running' || i.status === 'queued')) return
+    const item = items.find((i) => i.status === 'idle' && i.included && i.preset.mode === 'quality' && i.analysis && !i.analysis.measured
+      && !i.analysis.warnings.some((w) => w.blocking))
+    if (!item) return
+    busy.current = true
+    const { settings } = useStore.getState()
+    void api.measure(toJob(item, settings))
+      .catch(() => null)
+      .then((bytes) => {
+        busy.current = false
+        const now = useStore.getState().items.find((i) => i.id === item.id)
+        // Settings may have changed while the sample was encoding.
+        if (now?.analysis === item.analysis) {
+          useStore.getState().update(item.id, { analysis: { ...item.analysis!, estimatedBytes: bytes ?? item.analysis!.estimatedBytes, measured: true, rough: bytes === null } })
+        }
+        setTurn((n) => n + 1)
+      })
+  }, [items, mode, turn])
+}
+
 export default function App() {
   const [dragging, setDragging] = useState(false)
   useAnalysis()
+  useMeasurement()
   useRipple()
   const mode = useStore((s) => s.settings.mode)
   const booted = useStore((s) => s.booted)
@@ -56,6 +88,11 @@ export default function App() {
 
   useEffect(() => {
     const off = connectEvents()
+    if (!restored) {
+      restored = true
+      void keepQueue()
+      void keepPhotos()
+    }
     const { settings, set } = useStore.getState()
     api.detectEncoders().then((caps) => set({ caps })).catch((e) => set({ error: String(e) }))
     if (settings.watchFolder) api.watch(settings.watchFolder).catch((e) => set({ error: String(e) }))

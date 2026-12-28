@@ -1,4 +1,5 @@
 pub mod encoders;
+pub mod extras;
 pub mod ffmpeg_runner;
 pub mod ffprobe;
 pub mod models;
@@ -12,6 +13,7 @@ pub mod watcher;
 
 use models::*;
 use std::sync::{Arc, Mutex};
+use tauri_plugin_notification::NotificationExt;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 #[derive(Default)]
@@ -69,6 +71,51 @@ async fn scan_folder(app: AppHandle, state: State<'_, AppState>, folder: String)
     Ok(ffprobe::probe_many(&app, state.probes.clone(), files).await)
 }
 
+/// For each source, an H.264 version of it that already exists, if any.
+#[tauri::command]
+async fn find_converted(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    sources: Vec<extras::Source>,
+    output_dir: Option<String>,
+) -> Result<Vec<Option<String>>, String> {
+    let mut found = Vec::new();
+    for (source, candidates) in sources.iter().zip(extras::candidates(&sources, output_dir.as_deref())) {
+        let mut hit = None;
+        for path in candidates {
+            let path = path.to_string_lossy().into_owned();
+            let Ok(media) = ffprobe::probe_one(&app, &state.probes, &path).await else { continue };
+            if media.video_codec == "h264" && (media.duration - source.duration).abs() <= (source.duration * 0.02).max(2.0) {
+                hit = Some(path);
+                break;
+            }
+        }
+        found.push(hit);
+    }
+    Ok(found)
+}
+
+#[tauri::command]
+fn free_space(dirs: Vec<String>) -> Vec<Option<extras::Volume>> {
+    dirs.iter().map(|d| extras::volume(d)).collect()
+}
+
+#[tauri::command]
+fn existing_files(paths: Vec<String>) -> Vec<bool> {
+    paths.iter().map(|p| std::path::Path::new(p).is_file()).collect()
+}
+
+/// Puts waiting jobs in the order shown on screen.
+#[tauri::command]
+fn reorder_queue(state: State<'_, AppState>, ids: Vec<String>) {
+    state.queue.reorder(&ids);
+}
+
+#[tauri::command]
+fn notify_user(app: AppHandle, title: String, body: String) -> Result<(), String> {
+    app.notification().builder().title(title).body(body).show().map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn detect_encoders(app: AppHandle, state: State<'_, AppState>, rescan: bool) -> Result<HardwareCapabilities, String> {
     if rescan {
@@ -102,6 +149,15 @@ async fn analyze_job(app: AppHandle, state: State<'_, AppState>, mut job: Transc
         encoder: plan.encoder,
         warnings: plan.warnings,
     })
+}
+
+#[tauri::command]
+async fn measure_job(app: AppHandle, state: State<'_, AppState>, mut job: TranscodeJob) -> Result<u64, String> {
+    let input = job.inputs.first().ok_or("No input")?.path.clone();
+    let media = ffprobe::probe_one(&app, &state.probes, &input).await?;
+    let caps = state.capabilities(&app).await?;
+    state.auto_crop(&app, &media, &mut job.preset).await;
+    ffmpeg_runner::measure(&app, &state.queue.children, &caps, &media, &job).await
 }
 
 #[tauri::command]
@@ -214,6 +270,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
         .manage(AppState::default())
         .setup(|app| {
             // The page shows the window once it has painted; this is the safety net if it never does.
@@ -237,7 +294,8 @@ pub fn run() {
             probe_files, scan_folder, detect_encoders, analyze_job, thumbnail, start_queue, set_concurrency,
             set_paused, cancel_job, cancel_all, generate_preview, toggle_watch_folder, reveal_path,
             power_action, force_quit, check_update, install_update, photo_cmds::sort_paths, photo_cmds::scan_photos,
-            photo_cmds::photo_thumbnail, photo_cmds::plan_photos, photo_cmds::process_photo, photo_cmds::preview_photo
+            photo_cmds::photo_thumbnail, photo_cmds::plan_photos, photo_cmds::process_photo, photo_cmds::preview_photo,
+            find_converted, free_space, existing_files, reorder_queue, notify_user, measure_job
         ])
         .run(tauri::generate_context!())
         .expect("error while running GlassBrake");

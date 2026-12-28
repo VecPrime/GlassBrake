@@ -43,6 +43,13 @@ impl Queue {
         Ok(())
     }
 
+    /// Waiting jobs follow the order given; anything not listed stays at the end.
+    pub fn reorder(&self, ids: &[String]) {
+        let rank: HashMap<&str, usize> = ids.iter().enumerate().map(|(n, id)| (id.as_str(), n)).collect();
+        let mut inner = self.inner.lock().unwrap();
+        inner.pending.make_contiguous().sort_by_cached_key(|(id, _)| rank.get(id.to_string().as_str()).copied().unwrap_or(usize::MAX));
+    }
+
     pub fn set_concurrency(&self, n: usize) {
         self.inner.lock().unwrap().concurrency = n.clamp(1, 3);
     }
@@ -176,6 +183,8 @@ async fn run_job(
     std::fs::create_dir_all(&dir).map_err(|e| format!("Output folder: {e}"))?;
 
     let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "video".into());
+    // Converting a converted file must not stack "_glassbrake_glassbrake".
+    let stem = stem.strip_suffix("_glassbrake").filter(|s| !s.is_empty()).unwrap_or(&stem).to_string();
     let ext = output_extension(&job.preset);
     let suffix = if job.inputs.len() > 1 { "merged" } else { "glassbrake" };
     let name = output_name(job.name_template.as_deref(), &stem, &job.preset.id, suffix);

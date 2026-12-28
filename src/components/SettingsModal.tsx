@@ -46,6 +46,9 @@ function Performance() {
         </div>
       </div>
       <p className="mt-2 text-[11px] text-slate-400">ProRes is always encoded by the processor.</p>
+      <div className="mt-3">
+        <Switch label="Notify when a queue finishes" hint="A Windows notification" on={settings.notify} onChange={(notify) => saveSettings({ notify })} />
+      </div>
     </>
   )
 }
@@ -64,6 +67,7 @@ function Appearance() {
       <div className="mt-2">
         <Switch label="Animations" hint="Entrances, ripples and movement" on={settings.animations} onChange={(animations) => saveSettings({ animations })} />
       </div>
+      <Switch label="Match colours to background" hint="Buttons and highlights follow your picture or colour" on={settings.matchColors} onChange={(matchColors) => saveSettings({ matchColors })} />
       <p className="mt-3 mb-2 text-slate-400">Background colour</p>
       <div className="flex flex-wrap items-center gap-2">
         {SWATCHES[theme].map((c) => (

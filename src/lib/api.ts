@@ -21,6 +21,7 @@ export const api = {
   probeFiles: (paths: string[]) => invoke<MediaInfo[]>('probe_files', { paths }),
   detectEncoders: (rescan = false) => invoke<Capabilities>('detect_encoders', { rescan }),
   analyzeJob: (job: Job) => invoke<Analysis>('analyze_job', { job }),
+  measure: (job: Job) => invoke<number>('measure_job', { job }),
   thumbnail: (path: string, time: number, width = 240) => invoke<string>('thumbnail', { path, time, width }),
   startQueue: (jobs: Job[], concurrency: number) => invoke<void>('start_queue', { jobs, concurrency }),
   setConcurrency: (concurrency: number) => invoke<void>('set_concurrency', { concurrency }),
@@ -35,6 +36,12 @@ export const api = {
   checkUpdate: () => invoke<string | null>('check_update'),
   installUpdate: () => invoke<void>('install_update'),
   forceQuit: () => invoke<void>('force_quit'),
+  findConverted: (sources: { path: string; duration: number }[], outputDir: string | null) =>
+    invoke<(string | null)[]>('find_converted', { sources, outputDir }),
+  freeSpace: (dirs: string[]) => invoke<({ key: string; free: number } | null)[]>('free_space', { dirs }),
+  existingFiles: (paths: string[]) => invoke<boolean[]>('existing_files', { paths }),
+  reorder: (ids: string[]) => invoke<void>('reorder_queue', { ids }),
+  notify: (title: string, body: string) => invoke<void>('notify_user', { title, body }),
 }
 
 const EXTENSIONS = ['mp4', 'mkv', 'mov', 'avi', 'wmv', 'flv', 'webm', 'm4v', 'mpg', 'mpeg', 'ts', 'm2ts', 'mts', '3gp', 'vob', 'ogv']

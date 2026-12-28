@@ -152,7 +152,7 @@ export const usePhotos = create<PhotoStore>((set, get) => ({
     } catch (e) {
       set({ error: String(e) })
     } finally {
-      set({ loading: get().loading - 1 })
+      set({ loading: get().loading - 1, items: [...get().items] })
     }
     void pool(added.filter((i) => !i.info.error), 2, async (item) => {
       try {
@@ -200,6 +200,7 @@ export const usePhotos = create<PhotoStore>((set, get) => ({
       }
       set({ progress: { done: get().progress.done + 1, total: list.length } })
     })
+    void invoke('notify_user', { title: 'GlassBrake: photos finished', body: `${summary.images} image${summary.images === 1 ? '' : 's'} compressed` }).catch(() => {})
     set({
       running: false, summary,
       items: get().items.map((i) => (i.status === 'queued' ? { ...i, status: 'idle' } : i)),
@@ -210,3 +211,27 @@ export const usePhotos = create<PhotoStore>((set, get) => ({
     cancelled = true
   },
 }))
+
+const LIST_KEY = 'glassbrake.photos'
+
+/** Remembers which photos were still waiting, so a restart does not lose them. */
+export async function keepPhotos() {
+  let paths: string[] = []
+  try {
+    paths = JSON.parse(localStorage.getItem(LIST_KEY) ?? '[]')
+  } catch {
+    /* start empty */
+  }
+  usePhotos.subscribe((state, before) => {
+    if (state.items === before.items || state.loading) return
+    const waiting = state.items.filter((i) => i.status !== 'done' && i.status !== 'skipped').map((i) => i.info.path)
+    try {
+      localStorage.setItem(LIST_KEY, JSON.stringify(waiting))
+    } catch {
+      /* too large to keep */
+    }
+  })
+  if (!paths.length) return
+  const there = await invoke<boolean[]>('existing_files', { paths })
+  await usePhotos.getState().add(paths.filter((_, n) => there[n]))
+}

@@ -1,6 +1,6 @@
 [package]
 name = "glassbrake"
-version = "0.4.0"
+version = "0.5.0"
 description = "HandBrake-inspired video transcoder"
 edition = "2021"
 rust-version = "1.92"
@@ -15,6 +15,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-shell = "2"
+tauri-plugin-notification = "2"
+fs4 = "0.13"
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy", "zip"] }

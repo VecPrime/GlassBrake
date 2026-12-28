@@ -18,6 +18,8 @@ pub struct Plan {
     pub passes: u8,
     pub duration: f64,
     pub estimated_bytes: u64,
+    /// The most a capped encode should produce. Short samples run over the cap, so their estimate is held to this.
+    pub ceiling_bytes: Option<u64>,
     pub encoder: String,
     pub hardware: bool,
     /// Frames stay on the GPU from decode to encode.
@@ -217,6 +219,9 @@ fn advanced_options(text: &str) -> Vec<(String, String)> {
 fn join_options(options: &[(String, String)]) -> String {
     options.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(":")
 }
+
+/// How much of the source's video bitrate a capped encode may use.
+const SOURCE_SHARE: f64 = 0.75;
 
 /// Rough size model for constant-quality encodes (the preview sample gives a measured figure).
 fn estimate_quality_bitrate(codec: &str, crf: u32, w: u32, h: u32, fps: f64, source: u64) -> f64 {
@@ -611,6 +616,18 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
         }
     }
 
+    // ---- bitrate ceiling -------------------------------------------------
+    // Constant quality alone can turn an efficient source (AV1) into a much bigger H.264 file.
+    let cap_bps = (preset.cap_to_source && preset.mode == Mode::Quality && !preset.all_intra && encoder != "prores_ks" && !remux)
+        .then(|| {
+            let (bits, seconds) = job.inputs.iter().zip(media).fold((0.0, 0.0), |(bits, seconds), (i, m)| {
+                let (s, e) = clip_range(i, m);
+                (bits + m.video_bitrate as f64 * (e - s), seconds + (e - s))
+            });
+            bits / f64::max(seconds, 0.001) * SOURCE_SHARE
+        })
+        .filter(|cap| *cap > 100_000.0);
+
     // ---- GPU decoding ------------------------------------------------------
     // Decoding on the GPU too is most of the speed. Frames can stay there when nothing touches them.
     let zero_copy = ctx.allow_zero_copy
@@ -792,6 +809,10 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
                 } else {
                     push("-crf", crf);
                 }
+                if let Some(cap) = cap_bps {
+                    push("-maxrate", format!("{:.0}k", cap / 1000.0));
+                    push("-bufsize", format!("{:.0}k", cap / 500.0));
+                }
             }
         }
         if preset.all_intra && encoder != "prores_ks" {
@@ -916,13 +937,15 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
             } else {
                 let base = estimate_quality_bitrate(&preset.video_codec, preset.crf, out_w, out_h, first.fps,
                     if preset.all_intra { 0 } else { first.video_bitrate });
-                if preset.all_intra { base * 4.0 } else { base }
+                if preset.all_intra { base * 4.0 } else { cap_bps.map_or(base, |cap| base.min(cap)) }
             };
             ((video + audio_bps) * duration / 8.0) as u64
         }
     };
 
-    Ok(Plan { steps, files, passes, duration, estimated_bytes: estimated_bytes.min(if remux { source_total } else { u64::MAX }), encoder, hardware, zero_copy, warnings })
+    let ceiling_bytes = cap_bps.map(|cap| ((cap + audio_bps) * duration / 8.0) as u64);
+
+    Ok(Plan { ceiling_bytes, steps, files, passes, duration, estimated_bytes: estimated_bytes.min(if remux { source_total } else { u64::MAX }), encoder, hardware, zero_copy, warnings })
 }
 
 /// Bitrate scale for the next attempt when a target-size encode came out too big.
