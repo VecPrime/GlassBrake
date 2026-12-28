@@ -558,7 +558,8 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
                     push("-rc", "vbr".into());
                     push("-multipass", "fullres".into());
                 }
-                if !two_pass {
+                // SVT-AV1 rejects a bitrate cap outside CRF mode.
+                if !two_pass && encoder != "libsvtav1" {
                     push("-maxrate", format!("{:.0}k", video_kbps * 1.2));
                     push("-bufsize", format!("{:.0}k", video_kbps * 2.0));
                 }
