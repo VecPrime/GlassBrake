@@ -2,7 +2,8 @@ import { create } from 'zustand'
 import { listen } from '@tauri-apps/api/event'
 import { api, pickFolder, toJob } from './api'
 import { complete, presetById, type SavedPreset } from './presets'
-import type { Capabilities, MediaInfo, PostAction, PresetConfig, Progress, QueueItem, Result } from './types'
+import type { Capabilities, MediaInfo, PostAction, PresetConfig, Progress, QueueItem, Result, Short } from './types'
+import { photoApi } from '../photo/store'
 
 interface Settings {
   mode: 'video' | 'photo'
@@ -11,6 +12,8 @@ interface Settings {
   notify: boolean
   /** Accent colours follow the background picture or colour. */
   matchColors: boolean
+  /** "Convert for Premiere" in Explorer's right-click menu. */
+  explorerMenu: boolean
   nameTemplate: string
   theme: 'dark' | 'light'
   /** Background colour per theme. */
@@ -27,7 +30,7 @@ interface Settings {
 
 const SETTINGS_KEY = 'glassbrake.settings'
 const defaults: Settings = {
-  mode: 'video', engine: 'gpu', animations: true, notify: true, matchColors: true, nameTemplate: '', theme: 'dark', background: { dark: '#080b14', light: '#e9eef8' }, dim: 55,
+  mode: 'video', engine: 'gpu', animations: true, notify: true, matchColors: true, explorerMenu: true, nameTemplate: '', theme: 'dark', background: { dark: '#080b14', light: '#e9eef8' }, dim: 55,
   customPresets: [],
   concurrency: 1, outputDir: null, replaceOriginal: false, preset: presetById('balanced'),
   watchFolder: null, watchPreset: 'balanced',
@@ -53,6 +56,10 @@ interface State {
   postAction: PostAction
   countdown: 'sleep' | 'shutdown' | null
   previewId: string | null
+  studioId: string | null
+  /** Queues pieces of a video (lossless) or a vertical layout of it, and starts them. */
+  addParts: (itemId: string, ranges: [number, number][], options: { short?: Short; convert?: boolean }) => void
+  convertForPremiere: (paths: string[]) => Promise<void>
   closeAsked: boolean
   error: string | null
   /** The loading screen has finished, so the interface can make its entrance. */
@@ -116,7 +123,7 @@ async function loadThumbs(items: QueueItem[]) {
 }
 
 /** Editing a finished or failed item makes it runnable again. */
-const reset = { converted: undefined, status: 'idle' as const, log: undefined, result: undefined, error: undefined, progress: undefined, analysis: undefined, analysisError: undefined }
+const reset = { score: undefined, converted: undefined, status: 'idle' as const, log: undefined, result: undefined, error: undefined, progress: undefined, analysis: undefined, analysisError: undefined }
 
 let completedThisRun = 0
 let cancelledByUser = false
@@ -131,6 +138,55 @@ export const useStore = create<State>((set, get) => ({
   postAction: 'none',
   countdown: null,
   previewId: null,
+  studioId: null,
+
+  addParts: (itemId, ranges, { short, convert }) => {
+    const source = get().items.find((i) => i.id === itemId)
+    if (!source) return
+    const { media } = source.clips[0]
+    const preset = presetById(short || convert ? 'premiere' : 'remux')
+    const added: QueueItem[] = ranges.map(([from, to]) => {
+      const whole = from <= 0.05 && to >= media.duration - 0.05
+      return {
+        id: crypto.randomUUID(), clips: [{ media, trimStart: whole ? null : from, trimEnd: whole ? null : to }], preset,
+        audioTracks: null, subtitles: {}, audioSettings: {}, included: true, selected: false, status: 'idle', part: true, short,
+        thumb: source.thumb,
+      }
+    })
+    set({ items: [...get().items, ...added] })
+    void get().start(added.map((i) => i.id))
+  },
+
+  convertForPremiere: async (paths) => {
+    get().saveSettings({ mode: 'video' })
+    set({ loading: get().loading + 1, error: null })
+    try {
+      const videos: string[] = []
+      for (const path of paths) videos.push(...(await photoApi.sortPaths([path])).videos)
+      const media = await api.probeFiles(videos)
+      get().addMedia(media, presetById('premiere'))
+      const asked = new Set(media.map((m) => m.path))
+      const items = get().items.filter((i) => !i.part && i.clips.length === 1 && asked.has(i.clips[0].media.path) && editable(i))
+      const wanted = items.filter(needsPremiere)
+      const found = await api.findConverted(
+        wanted.map((i) => ({ path: i.clips[0].media.path, duration: i.clips[0].media.duration })), get().settings.outputDir)
+      const run = new Set(wanted.filter((_, n) => !found[n]).map((i) => i.id))
+      set({
+        items: get().items.map((i) => {
+          const n = wanted.findIndex((w) => w.id === i.id)
+          if (n < 0) return i
+          if (!run.has(i.id)) return { ...i, converted: found[n]!, included: false }
+          return { ...i, ...reset, preset: presetById('premiere'), included: true }
+        }),
+        error: run.size ? null : 'Nothing to convert: Premiere Pro can already open that, or an H.264 copy exists.',
+      })
+      if (run.size) await get().start([...run])
+    } catch (e) {
+      set({ error: String(e) })
+    } finally {
+      set({ loading: get().loading - 1 })
+    }
+  },
   closeAsked: false,
   error: null,
   booted: false,
@@ -275,7 +331,8 @@ export const useStore = create<State>((set, get) => ({
     let count = 0
     set({
       items: get().items.map((i) => {
-        if (!editable(i)) return i
+        // Clips and Shorts were asked for as they are.
+        if (!editable(i) || i.part) return i
         if (!needsPremiere(i)) return { ...i, included: false, selected: false }
         if (i.converted) return { ...i, included: false, selected: false }
         count += 1
@@ -398,7 +455,7 @@ export async function keepQueue() {
       timer = undefined
       // Anything interrupted by closing the app starts again from the beginning.
       const items = useStore.getState().items.map((i) => ({
-        ...i, status: i.status === 'running' || i.status === 'queued' ? 'idle' : i.status,
+        ...i, status: i.status === 'running' || i.status === 'queued' ? 'idle' : i.status, score: i.score === 'checking' ? undefined : i.score,
         thumb: undefined, log: undefined, progress: undefined, analysis: undefined, analysisError: undefined,
         result: i.result && { ...i.result, log: '' },
       }))

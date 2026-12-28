@@ -7,7 +7,7 @@ import type { PostAction } from '../lib/types'
 export default function BottomBar() {
   const concurrency = useStore((s) => s.settings.concurrency)
   const { items, paused, postAction, set, start, cancelAll, togglePause } = useStore()
-  const counted = items.filter((i) => i.included && (i.result || i.analysis))
+  const counted = items.filter((i) => i.included && !i.part && (i.result || i.analysis))
   const saved = counted.reduce((n, i) => n + i.clips.reduce((s, c) => s + c.media.sizeBytes, 0) - (i.result?.outputBytes ?? i.analysis!.estimatedBytes), 0)
   const active = items.some((i) => i.status === 'running' || i.status === 'queued')
   const startable = items.filter(ready).length

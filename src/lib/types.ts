@@ -58,6 +58,9 @@ export interface PresetConfig {
 
 export interface TrackSettings { codec: string; bitrate: number; channels: number; sampleRate: number; gainDb: number; drc: number }
 
+export interface Box { x: number; y: number; w: number; h: number }
+export interface Short { x: number; cam: Box | null }
+
 export type SubMode = 'soft' | 'burn' | 'off'
 
 export interface Clip { media: MediaInfo; trimStart: number | null; trimEnd: number | null }
@@ -92,6 +95,11 @@ export interface QueueItem {
   result?: Result
   /** An H.264 version of this video that already exists. */
   converted?: string
+  /** Set when this item is a vertical 9:16 layout of the video. */
+  short?: Short
+  /** A piece or new layout of a video, so its size is not a saving. */
+  part?: boolean
+  score?: { kind: 'vmaf' | 'ssim'; value: number } | 'checking'
   error?: string
   log?: string
 }

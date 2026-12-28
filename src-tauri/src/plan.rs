@@ -220,6 +220,30 @@ fn join_options(options: &[(String, String)]) -> String {
     options.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(":")
 }
 
+/// The filter that turns a wide frame into 1080x1920, optionally with the facecam on top.
+fn vertical(short: &Short, width: u32, height: u32) -> String {
+    let (w, h) = (f64::from(width), f64::from(height));
+    let even = |v: f64| ((v / 2.0).floor() as u32).max(8) * 2;
+    let window = |tall: u32| {
+        let cw = even((h * 1080.0 / f64::from(tall)).min(w));
+        let ch = even((f64::from(cw) * f64::from(tall) / 1080.0).min(h));
+        let x = ((w - f64::from(cw)).max(0.0) * short.x.clamp(0.0, 1.0)) as u32;
+        let y = ((h - f64::from(ch)).max(0.0) / 2.0) as u32;
+        format!("crop={cw}:{ch}:{x}:{y},scale=1080:{tall},setsar=1")
+    };
+    let Some(cam) = short.cam else { return window(1920) };
+    let cw = even(cam.w.clamp(0.05, 1.0) * w);
+    let ch = even(cam.h.clamp(0.05, 1.0) * h);
+    let x = (cam.x.clamp(0.0, 1.0) * w).min(w - f64::from(cw)).max(0.0) as u32;
+    let y = (cam.y.clamp(0.0, 1.0) * h).min(h - f64::from(ch)).max(0.0) as u32;
+    let top = even((1080.0 * f64::from(ch) / f64::from(cw)).clamp(384.0, 960.0));
+    format!(
+        "split[sc][sg];[sc]crop={cw}:{ch}:{x}:{y},scale=1080:{top}:force_original_aspect_ratio=increase,crop=1080:{top},setsar=1[st];\
+         [sg]{}[sb];[st][sb]vstack",
+        window(1920 - top)
+    )
+}
+
 /// How much of the source's video bitrate a capped encode may use.
 const SOURCE_SHARE: f64 = 0.75;
 
@@ -440,6 +464,10 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
         }
     }
 
+    if job.short.is_some() && (remux || merging) {
+        warn(&mut warnings, "short_needs_encode", true, "A Short is re-laid out, so pick an encoding preset for it.");
+    }
+
     // ---- video encoder ---------------------------------------------------
     let copy_video = remux;
     let use_hw = preset.use_hardware && preset.video_codec != "prores";
@@ -495,7 +523,8 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
         if burn.is_some_and(|s| !s.bitmap) {
             filters.push("subtitles=burn.ass".into());
         }
-        let c = &preset.crop;
+        let none = Crop::default();
+        let c = if job.short.is_some() { &none } else { &preset.crop };
         if c.top + c.bottom + c.left + c.right > 0 {
             if c.left + c.right + 16 >= first.width || c.top + c.bottom + 16 >= first.height {
                 return Err("Crop removes the whole picture".into());
@@ -509,6 +538,10 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
         let custom = if preset.mode == Mode::Target && max_height.is_some() { (None, None) } else { custom };
         let even = |v: f64| ((v / 2.0).round() as u32).max(8) * 2;
         match max_height {
+            _ if job.short.is_some() => {
+                filters.push(vertical(job.short.as_ref().unwrap(), out_w, out_h));
+                (out_w, out_h) = (1080, 1920);
+            }
             _ if custom != (None, None) => {
                 let (w, h) = match custom {
                     (Some(w), Some(h)) => (even(f64::from(w)), even(f64::from(h))),
@@ -569,7 +602,8 @@ pub fn build_plan(media: &[MediaInfo], job: &TranscodeJob, ctx: &PlanContext) ->
                 filters.push(format!("scale=in_range={source_range}:out_range={range}"));
             }
         }
-        let b = &preset.border;
+        let none = Crop::default();
+        let b = if job.short.is_some() { &none } else { &preset.border };
         if b.top + b.bottom + b.left + b.right > 0 {
             let colour = preset.border_color.strip_prefix('#').filter(|c| c.len() == 6 && c.chars().all(|c| c.is_ascii_hexdigit())).unwrap_or("000000");
             let (w, h) = ((out_w + b.left + b.right).div_ceil(2) * 2, (out_h + b.top + b.bottom).div_ceil(2) * 2);

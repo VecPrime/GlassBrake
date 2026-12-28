@@ -7,6 +7,8 @@ pub mod photo;
 mod photo_cmds;
 pub mod plan;
 pub mod queue;
+pub mod shell_menu;
+pub mod studio;
 pub mod system;
 mod updates;
 pub mod watcher;
@@ -24,6 +26,8 @@ pub struct AppState {
     caps: tokio::sync::Mutex<Option<HardwareCapabilities>>,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
     update: updates::ReadyUpdate,
+    /// Paths sent by Explorer that the page has not collected yet.
+    convert: Mutex<Vec<String>>,
     /// Black bars found per source file.
     crops: Mutex<std::collections::HashMap<String, Crop>>,
 }
@@ -161,6 +165,32 @@ async fn measure_job(app: AppHandle, state: State<'_, AppState>, mut job: Transc
 }
 
 #[tauri::command]
+async fn highlights(app: AppHandle, path: String) -> Result<Vec<f64>, String> {
+    studio::highlights(&app, &path).await
+}
+
+#[tauri::command]
+async fn save_frame(app: AppHandle, path: String, time: f64) -> Result<String, String> {
+    studio::save_frame(&app, &path, time).await
+}
+
+#[tauri::command]
+async fn quality_score(app: AppHandle, state: State<'_, AppState>, source: String, output: String, offset: f64, duration: f64) -> Result<studio::Score, String> {
+    let media = ffprobe::probe_one(&app, &state.probes, &source).await?;
+    studio::quality(&app, &source, &output, offset, duration, media.width, media.height).await
+}
+
+#[tauri::command]
+fn set_explorer_menu(enabled: bool) -> Result<(), String> {
+    shell_menu::set(enabled)
+}
+
+#[tauri::command]
+fn take_convert_paths(state: State<'_, AppState>) -> Vec<String> {
+    std::mem::take(&mut *state.convert.lock().unwrap())
+}
+
+#[tauri::command]
 async fn thumbnail(app: AppHandle, path: String, time: f64, width: u32) -> Result<String, String> {
     ffmpeg_runner::thumbnail(&app, &path, time, width).await
 }
@@ -267,12 +297,23 @@ async fn force_quit(app: AppHandle) {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
+        // Must come first: a second launch hands its files to the window already open.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            app.state::<AppState>().convert.lock().unwrap().extend(shell_menu::paths_from(&args));
+            let _ = app.emit("app:convert", ());
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .manage(AppState::default())
         .setup(|app| {
+            let args: Vec<String> = std::env::args().collect();
+            app.state::<AppState>().convert.lock().unwrap().extend(shell_menu::paths_from(&args));
             // The page shows the window once it has painted; this is the safety net if it never does.
             if let Some(window) = app.get_webview_window("main") {
                 std::thread::spawn(move || {
@@ -295,7 +336,8 @@ pub fn run() {
             set_paused, cancel_job, cancel_all, generate_preview, toggle_watch_folder, reveal_path,
             power_action, force_quit, check_update, install_update, photo_cmds::sort_paths, photo_cmds::scan_photos,
             photo_cmds::photo_thumbnail, photo_cmds::plan_photos, photo_cmds::process_photo, photo_cmds::preview_photo,
-            find_converted, free_space, existing_files, reorder_queue, notify_user, measure_job
+            find_converted, free_space, existing_files, reorder_queue, notify_user, measure_job,
+            highlights, save_frame, quality_score, set_explorer_menu, take_convert_paths
         ])
         .run(tauri::generate_context!())
         .expect("error while running GlassBrake");

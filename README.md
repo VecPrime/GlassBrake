@@ -20,6 +20,11 @@ A HandBrake-inspired transcoder and batch photo compressor for Windows.
 | | |
 |---|---|
 | ⚡ **GPU encoding** | NVIDIA NVENC, AMD AMF and Intel Quick Sync, detected automatically. Switch to CPU in Settings. |
+| 📱 **Shorts maker** | Lays a clip out as 9:16, with your facecam stacked over the gameplay. |
+| ✂️ **Multi-clip cutter** | Mark several moments in one recording and export each without re-encoding. Suggests the loud ones. |
+| 🖼️ **Frame to thumbnail** | Send any frame straight to Photo mode with the YouTube preset. |
+| 🔬 **Quality check** | Compares a finished copy with the original. |
+| 🖱️ **Right-click convert** | "Convert for Premiere" on videos and folders in Explorer. |
 | 🎬 **Premiere Ready** | Point it at a folder and it queues only the videos Premiere Pro cannot open, as H.264. |
 | 📏 **Measured sizes** | Encodes a few seconds of each video to show a real estimate, and can hold the copy under the original's size. |
 | ✅ **No double work** | Videos that already have an H.264 copy are marked and skipped. |

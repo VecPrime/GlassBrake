@@ -47,6 +47,8 @@ function Performance() {
       </div>
       <p className="mt-2 text-[11px] text-slate-400">ProRes is always encoded by the processor.</p>
       <div className="mt-3">
+        <Switch label="Convert for Premiere in Explorer" hint="Adds it to the right-click menu of videos and folders (on Windows 11, under Show more options)" on={settings.explorerMenu}
+          onChange={(explorerMenu) => { saveSettings({ explorerMenu }); void api.explorerMenu(explorerMenu).catch((e) => set({ error: String(e) })) }} />
         <Switch label="Notify when a queue finishes" hint="A Windows notification" on={settings.notify} onChange={(notify) => saveSettings({ notify })} />
       </div>
     </>

@@ -228,6 +228,9 @@ pub struct JobInput {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscodeJob {
+    /// Lay the video out vertically (9:16). Not part of the preset, so choosing another preset keeps it.
+    #[serde(default)]
+    pub short: Option<Short>,
     pub id: String,
     /// More than one input means "merge into a single file".
     pub inputs: Vec<JobInput>,
@@ -248,6 +251,23 @@ pub struct TranscodeJob {
     /// Output file name without extension; "{name}" and "{preset}" are replaced.
     #[serde(default)]
     pub name_template: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Short {
+    /// Where the gameplay window sits, from 0 (left) to 1 (right).
+    pub x: f64,
+    /// Facecam box as fractions of the frame, stacked above the gameplay.
+    #[serde(default)]
+    pub cam: Option<Frac>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct Frac {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]

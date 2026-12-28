@@ -16,6 +16,7 @@ fn probe(path: &Path) -> MediaInfo {
 
 fn job(inputs: &[&MediaInfo], preset: PresetConfig) -> TranscodeJob {
     TranscodeJob {
+        short: None,
         id: uuid::Uuid::new_v4().to_string(),
         inputs: inputs.iter().map(|m| JobInput { path: m.path.clone(), trim_start: None, trim_end: None }).collect(),
         preset, audio_tracks: None, audio_settings: HashMap::new(), subtitles: HashMap::new(), output_dir: None, replace_original: false, name_template: None,
@@ -161,6 +162,15 @@ fn every_mode_produces_a_valid_file() {
     run(&dir, "merge-mixed", &[&a, &b], &job(&[&a, &b], base.clone()));
     run(&dir, "merge-mixed-target", &[&a, &b], &job(&[&a, &b], PresetConfig {
         mode: Mode::Target, video_codec: "h264".into(), target_size_mb: Some(2.0), ..base.clone() }));
+
+    // Shorts: a plain 9:16 window, and the facecam stacked on top of it.
+    let layouts = [None, Some(Frac { x: 0.7, y: 0.6, w: 0.3, h: 0.4 })];
+    for (n, cam) in layouts.into_iter().enumerate() {
+        let mut short = job(&[&a], PresetConfig { video_codec: "h264".into(), ..base.clone() });
+        short.short = Some(Short { x: 0.5, cam });
+        let out = run(&dir, &format!("short-{n}"), &[&a], &short);
+        assert_eq!((out.width, out.height), (1080, 1920));
+    }
 
     std::fs::remove_dir_all(&dir).unwrap();
 }

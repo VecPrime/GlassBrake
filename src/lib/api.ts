@@ -11,9 +11,10 @@ export const toJob = (item: QueueItem, o: JobOptions) => ({
   audioTracks: item.audioTracks,
   subtitles: item.subtitles,
   audioSettings: item.audioSettings,
+  short: item.short ?? null,
   outputDir: o.outputDir,
-  replaceOriginal: o.replaceOriginal,
-  nameTemplate: o.nameTemplate || null,
+  replaceOriginal: o.replaceOriginal && !item.part,
+  nameTemplate: (item.part && !item.short ? '{name}_clip' : o.nameTemplate) || null,
 })
 type Job = ReturnType<typeof toJob>
 
@@ -41,6 +42,12 @@ export const api = {
   freeSpace: (dirs: string[]) => invoke<({ key: string; free: number } | null)[]>('free_space', { dirs }),
   existingFiles: (paths: string[]) => invoke<boolean[]>('existing_files', { paths }),
   reorder: (ids: string[]) => invoke<void>('reorder_queue', { ids }),
+  highlights: (path: string) => invoke<number[]>('highlights', { path }),
+  saveFrame: (path: string, time: number) => invoke<string>('save_frame', { path, time }),
+  quality: (source: string, output: string, offset: number, duration: number) =>
+    invoke<{ kind: 'vmaf' | 'ssim'; value: number }>('quality_score', { source, output, offset, duration }),
+  explorerMenu: (enabled: boolean) => invoke<void>('set_explorer_menu', { enabled }),
+  takeConvertPaths: () => invoke<string[]>('take_convert_paths'),
   notify: (title: string, body: string) => invoke<void>('notify_user', { title, body }),
 }
 

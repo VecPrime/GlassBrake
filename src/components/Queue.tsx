@@ -102,6 +102,7 @@ function Card({ item }: { item: QueueItem }) {
           <span>{time(item.clips.reduce((n, c) => n + ((c.trimEnd ?? c.media.duration) - (c.trimStart ?? 0)), 0))}</span>
           <span>{presetName(item.preset.id, useStore.getState().settings.customPresets)}</span>
           {item.analysis && editable(item) && <EncoderTag encoder={item.analysis.encoder} />}
+          {item.short && <span className="rounded-md bg-violet-500/20 px-1.5 text-violet-300">Short 9:16</span>}
           {trimmed && <Scissors className="size-3 text-sky-300" />}
         </div>
         <div className="mt-1 flex items-center gap-1.5">
@@ -112,7 +113,7 @@ function Card({ item }: { item: QueueItem }) {
           ) : (
             <>
               <span className="font-semibold">{output === undefined ? '…' : `${item.result ? '' : '~'}${bytes(output)}`}</span>
-              {output !== undefined && <span className={output < source ? 'text-emerald-400' : 'text-amber-300'}>{change(source, output)}</span>}
+              {output !== undefined && !item.part && <span className={output < source ? 'text-emerald-400' : 'text-amber-300'}>{change(source, output)}</span>}
               {rough && output !== undefined && <span className="text-slate-500">rough guess</span>}
             </>
           )}
@@ -136,6 +137,9 @@ function Card({ item }: { item: QueueItem }) {
             <CheckCircle2 className="done-pop size-3.5" /> Done{item.result?.replaced && ' · original moved to Recycle Bin'}
             {item.result?.note && <span className="text-amber-300"> · {item.result.note}</span>}
           </p>
+        )}
+        {item.status === 'done' && item.result && !merged && !item.short && !item.result.replaced && item.preset.mode !== 'remux' && (
+          <Quality item={item} />
         )}
         {item.converted && editable(item) && (
           <p className="mt-1 flex flex-wrap items-center gap-1.5 text-violet-300">
@@ -178,7 +182,8 @@ function Card({ item }: { item: QueueItem }) {
         <div className="flex gap-1">
           {merged && editable(item) && <button className="btn !p-1.5" title="Split back into separate files" onClick={() => unmerge(item.id)}><Layers className="size-3.5" /></button>}
           {item.log && <button className="btn !p-1.5" title="Activity log" onClick={() => set({ logId: item.id })}><FileText className="size-3.5" /></button>}
-          {!merged && <button className="btn !p-1.5" title="Preview" onClick={() => set({ previewId: item.id })}><SplitSquareHorizontal className="size-3.5" /></button>}
+          {!merged && !item.part && <button className="btn !p-1.5" title="Clips, Shorts and thumbnail" onClick={() => set({ studioId: item.id })}><Clapperboard className="size-3.5" /></button>}
+          {!merged && !item.short && <button className="btn !p-1.5" title="Preview" onClick={() => set({ previewId: item.id })}><SplitSquareHorizontal className="size-3.5" /></button>}
           <button className="btn !p-1.5" title="Trim" disabled={!editable(item)} onClick={() => {
             useStore.setState({ items: items.map((i) => ({ ...i, selected: i.id === item.id })) })
             setTimeout(() => document.getElementById('trim')?.scrollIntoView({ behavior: 'smooth' }), 50)
@@ -189,6 +194,32 @@ function Card({ item }: { item: QueueItem }) {
         </div>
       </div>
     </li>
+  )
+}
+
+function Quality({ item }: { item: QueueItem }) {
+  const update = useStore((s) => s.update)
+  const { media, trimStart, trimEnd } = item.clips[0]
+  const score = item.score
+  const check = async () => {
+    update(item.id, { score: 'checking' })
+    try {
+      const found = await api.quality(media.path, item.result!.outputPath, trimStart ?? 0, (trimEnd ?? media.duration) - (trimStart ?? 0))
+      update(item.id, { score: found })
+    } catch (e) {
+      update(item.id, { score: undefined })
+      useStore.getState().set({ error: String(e) })
+    }
+  }
+  if (score === undefined) return <button className="btn mt-1 !py-0.5" onClick={(e) => { e.stopPropagation(); void check() }}>Check quality</button>
+  if (score === 'checking') return <p className="mt-1 flex items-center gap-1 text-slate-400"><Loader2 className="size-3 animate-spin" /> comparing with the original…</p>
+  const vmaf = score.kind === 'vmaf'
+  const grade = (vmaf ? [95, 90, 80] : [0.98, 0.96, 0.92]).findIndex((min) => score.value >= min)
+  const words = ['Looks the same as the original', 'Very close to the original', 'Some detail lost', 'Visibly softer than the original']
+  return (
+    <p className={`mt-1 ${grade === 0 || grade === 1 ? 'text-emerald-400' : 'text-amber-300'}`}>
+      {words[grade < 0 ? 3 : grade]} · {vmaf ? `VMAF ${score.value.toFixed(1)} of 100` : `SSIM ${score.value.toFixed(3)} of 1`}
+    </p>
   )
 }
 

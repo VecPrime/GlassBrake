@@ -16,6 +16,8 @@ import LogModal from './components/LogModal'
 import { useRipple } from './lib/appearance'
 import UpdateBanner from './components/UpdateBanner'
 import PreviewModal from './components/PreviewModal'
+import Studio from './components/Studio'
+import { listen } from '@tauri-apps/api/event'
 import { CloseDialog, PowerDialog } from './components/Dialogs'
 import { api, toJob } from './lib/api'
 import { connectEvents, keepQueue, useStore } from './lib/store'
@@ -76,6 +78,17 @@ function useMeasurement() {
   }, [items, mode, turn])
 }
 
+// Selecting several files makes Explorer launch once per file, so wait for the burst to end.
+let collecting: number | undefined
+const collect = async () => {
+  const paths = await api.takeConvertPaths()
+  if (paths.length) await useStore.getState().convertForPremiere(paths)
+}
+function collectSoon() {
+  window.clearTimeout(collecting)
+  collecting = window.setTimeout(() => void collect(), 800)
+}
+
 export default function App() {
   const [dragging, setDragging] = useState(false)
   useAnalysis()
@@ -90,12 +103,15 @@ export default function App() {
     const off = connectEvents()
     if (!restored) {
       restored = true
-      void keepQueue()
+      // Files sent from Explorer are added after last time's list has come back.
+      void keepQueue().then(collect)
       void keepPhotos()
     }
     const { settings, set } = useStore.getState()
     api.detectEncoders().then((caps) => set({ caps })).catch((e) => set({ error: String(e) }))
     if (settings.watchFolder) api.watch(settings.watchFolder).catch((e) => set({ error: String(e) }))
+    const sent = listen('app:convert', () => collectSoon())
+    void api.explorerMenu(useStore.getState().settings.explorerMenu).catch((e) => set({ error: String(e) }))
     const drop = getCurrentWebview().onDragDropEvent(({ payload }) => {
       if (payload.type === 'enter') setDragging(true)
       if (payload.type === 'leave') setDragging(false)
@@ -107,6 +123,7 @@ export default function App() {
     return () => {
       off()
       void drop.then((f) => f())
+      void sent.then((f) => f())
     }
   }, [])
 
@@ -127,6 +144,7 @@ export default function App() {
         </>
       )}
       <PreviewModal />
+      <Studio />
       <PhotoPreview />
       <CloseDialog />
       <PowerDialog />

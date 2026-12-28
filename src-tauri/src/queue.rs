@@ -186,8 +186,16 @@ async fn run_job(
     // Converting a converted file must not stack "_glassbrake_glassbrake".
     let stem = stem.strip_suffix("_glassbrake").filter(|s| !s.is_empty()).unwrap_or(&stem).to_string();
     let ext = output_extension(&job.preset);
-    let suffix = if job.inputs.len() > 1 { "merged" } else { "glassbrake" };
-    let name = output_name(job.name_template.as_deref(), &stem, &job.preset.id, suffix);
+    let trimmed = job.inputs.iter().any(|i| i.trim_start.is_some() || i.trim_end.is_some());
+    let suffix = match () {
+        _ if job.short.is_some() => "short",
+        _ if job.inputs.len() > 1 => "merged",
+        _ if trimmed && job.preset.mode == Mode::Remux => "clip",
+        _ => "glassbrake",
+    };
+    // A Short must never be mistaken for a converted copy of the whole video.
+    let template = job.name_template.as_deref().filter(|_| job.short.is_none());
+    let name = output_name(template, &stem, &job.preset.id, suffix);
     let reservation = reserve(queue, &dir, &name, ext);
     let target = reservation.1.clone();
     let part = dir.join(format!("{stem}.{}.part.{ext}", &id.simple().to_string()[..8]));
@@ -196,7 +204,7 @@ async fn run_job(
 
     let caps = state.capabilities(app).await?;
     let mut job = job.clone();
-    if let [only] = media.as_slice() {
+    if let ([only], None) = (media.as_slice(), &job.short) {
         state.auto_crop(app, only, &mut job.preset).await;
     }
     let job = &job;
@@ -279,7 +287,8 @@ async fn run_job(
         note: fallback,
         log: log.lock().unwrap().clone(),
     };
-    if job.replace_original && job.inputs.len() == 1 {
+    // A part of a video, or a new layout of it, is not a replacement for the whole thing.
+    if job.replace_original && job.inputs.len() == 1 && !trimmed && job.short.is_none() {
         replace_original(queue, &source, &target, ext, &mut done);
     }
     Ok(done)

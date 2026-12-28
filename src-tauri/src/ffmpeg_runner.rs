@@ -290,6 +290,7 @@ pub async fn preview(
     let dir = WorkDir::new()?;
     let sample = dir.0.join(format!("sample.{}", output_extension(&preset)));
     let job = TranscodeJob {
+        short: None,
         id: Uuid::new_v4().to_string(),
         inputs: vec![JobInput { path: media.path.clone(), trim_start: Some(start), trim_end: Some(start + length) }],
         preset: preset.clone(),
