@@ -1,0 +1,115 @@
+//! Runs every planned command line against a real `ffmpeg` on PATH.
+use glassbrake_lib::{ffprobe::parse_probe, models::*, plan::*};
+use std::{collections::HashMap, path::*, process::Command};
+
+fn ff(dir: &Path, args: &[&str]) {
+    let out = Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-y"]).args(args).current_dir(dir).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+fn probe(path: &Path) -> MediaInfo {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"])
+        .arg(path).output().unwrap();
+    parse_probe(&path.to_string_lossy(), std::fs::metadata(path).unwrap().len(), &out.stdout).unwrap()
+}
+
+fn job(inputs: &[&MediaInfo], preset: PresetConfig) -> TranscodeJob {
+    TranscodeJob {
+        id: uuid::Uuid::new_v4().to_string(),
+        inputs: inputs.iter().map(|m| JobInput { path: m.path.clone(), trim_start: None, trim_end: None }).collect(),
+        preset, audio_tracks: None, subtitles: HashMap::new(), output_dir: None, replace_original: false,
+    }
+}
+
+fn run(dir: &Path, name: &str, media: &[&MediaInfo], job: &TranscodeJob) -> MediaInfo {
+    run_scaled(dir, name, media, job, 1.0)
+}
+
+fn run_scaled(dir: &Path, name: &str, media: &[&MediaInfo], job: &TranscodeJob, scale: f64) -> MediaInfo {
+    let refs = media;
+    let media: Vec<MediaInfo> = media.iter().map(|m| (*m).clone()).collect();
+    let caps = HardwareCapabilities::default();
+    let out = dir.join(format!("{name}.{}", output_extension(&job.preset)));
+    let ctx = PlanContext { caps: &caps, output: out.clone(), bitrate_scale: scale, budget_duration: None };
+    let plan = build_plan(&media, job, &ctx).unwrap();
+    assert!(plan.blocking().is_none(), "{name}: {:?}", plan.warnings);
+    let work = dir.join(format!("work-{name}"));
+    std::fs::create_dir_all(&work).unwrap();
+    for (file, text) in &plan.files {
+        std::fs::write(work.join(file), text).unwrap();
+    }
+    for step in &plan.steps {
+        let out = Command::new("ffmpeg").args(&step.args).current_dir(&work).output().unwrap();
+        assert!(out.status.success(), "{name}: {:?}\n{}", step.args, String::from_utf8_lossy(&out.stderr));
+    }
+    let info = probe(&out);
+    assert!((info.duration - plan.duration).abs() < 1.2, "{name}: {} vs {}", info.duration, plan.duration);
+    if let Some(limit) = job.preset.target_size_mb.filter(|_| job.preset.mode == Mode::Target).map(|m| (m * MB) as u64) {
+        if info.size_bytes > limit {
+            println!("retry {name}: {} > {limit}", info.size_bytes);
+            std::fs::remove_dir_all(&work).unwrap();
+            assert!(scale > 0.5, "{name} never got under the limit");
+            return run_scaled(dir, name, refs, job, retry_scale(scale, limit, info.size_bytes));
+        }
+    }
+    println!("ok {name}: {} {}x{} {:.2}s {} bytes, audio {:?}, subs {}", info.video_codec, info.width, info.height,
+        info.duration, info.size_bytes, info.audio.iter().map(|a| &a.codec).collect::<Vec<_>>(), info.subtitles.len());
+    info
+}
+
+#[test]
+fn every_mode_produces_a_valid_file() {
+    let dir = std::env::temp_dir().join(format!("gb-test {}'q", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("s.srt"), "1\n00:00:01,000 --> 00:00:05,000\nHello\n").unwrap();
+    ff(&dir, &["-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=8", "-f", "lavfi", "-i", "sine=d=8", "-i", "s.srt",
+        "-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "20M", "-c:a", "flac", "-c:s", "srt", "it's a.mkv"]);
+    ff(&dir, &["-f", "lavfi", "-i", "testsrc=s=640x481:r=25:d=3", "-c:v", "mpeg4", "b.avi"]);
+    let a = probe(&dir.join("it's a.mkv"));
+    let b = probe(&dir.join("b.avi"));
+    let base = PresetConfig { speed: "veryfast".into(), ..Default::default() };
+
+    // Remux to MP4 warns about FLAC, then succeeds once only the audio is re-encoded.
+    let strict = PresetConfig { mode: Mode::Remux, audio_mode: "copy".into(), ..base.clone() };
+    let caps = HardwareCapabilities::default();
+    let ctx = PlanContext { caps: &caps, output: dir.join("x.mp4"), bitrate_scale: 1.0, budget_duration: None };
+    let plan = build_plan(std::slice::from_ref(&a), &job(&[&a], strict.clone()), &ctx).unwrap();
+    assert_eq!(plan.blocking().unwrap().code, "audio_incompatible");
+    let out = run(&dir, "remux", &[&a], &job(&[&a], PresetConfig { audio_mode: "auto".into(), ..strict.clone() }));
+    assert_eq!((out.video_codec.as_str(), out.audio[0].codec.as_str(), out.subtitles.len()), ("h264", "aac", 1));
+    run(&dir, "remux-mkv", &[&a], &job(&[&a], PresetConfig { container: "mkv".into(), ..strict.clone() }));
+
+    for codec in ["h264", "hevc", "av1", "prores"] {
+        run(&dir, codec, &[&a], &job(&[&a], PresetConfig { video_codec: codec.into(), ..base.clone() }));
+    }
+    run(&dir, "ten-bit-crop", &[&a], &job(&[&a], PresetConfig {
+        pixel_format: "yuv420p10le".into(), max_height: Some(360), deinterlace: true,
+        crop: Crop { top: 10, bottom: 10, left: 0, right: 0 }, audio_channels: Some(1), ..base.clone() }));
+    run(&dir, "odd-size", &[&b], &job(&[&b], base.clone()));
+    let mut all_intra = job(&[&a], PresetConfig { video_codec: "h264".into(), all_intra: true, container: "mov".into(), ..base.clone() });
+    all_intra.inputs[0].trim_start = Some(2.0);
+    all_intra.inputs[0].trim_end = Some(5.0);
+    run(&dir, "trim-intra", &[&a], &all_intra);
+
+    let mut burn = job(&[&a], base.clone());
+    burn.subtitles.insert(a.subtitles[0].index, "burn".into());
+    burn.inputs[0].trim_start = Some(1.0);
+    assert_eq!(run(&dir, "burn", &[&a], &burn).subtitles.len(), 0);
+
+    for codec in ["h264", "hevc", "av1"] {
+        let preset = PresetConfig { mode: Mode::Target, video_codec: codec.into(), target_size_mb: Some(1.0), ..base.clone() };
+        let out = run(&dir, &format!("target-{codec}"), &[&a], &job(&[&a], preset));
+        assert!(out.size_bytes <= 1_000_000, "{codec} overshot: {}", out.size_bytes);
+    }
+
+    // Identical clips use the concat demuxer (stream copy); different ones go through the filter graph.
+    let mut same = job(&[&a, &a], PresetConfig { container: "mkv".into(), ..strict.clone() });
+    same.inputs[1].trim_end = Some(4.0);
+    run(&dir, "merge-copy", &[&a, &a], &same);
+    run(&dir, "merge-mixed", &[&a, &b], &job(&[&a, &b], base.clone()));
+    run(&dir, "merge-mixed-target", &[&a, &b], &job(&[&a, &b], PresetConfig {
+        mode: Mode::Target, video_codec: "h264".into(), target_size_mb: Some(2.0), ..base.clone() }));
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}

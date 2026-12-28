@@ -1,0 +1,75 @@
+import { useEffect, useState } from 'react'
+import { getCurrentWebview } from '@tauri-apps/api/webview'
+import TopBar from './components/TopBar'
+import Queue from './components/Queue'
+import Inspector from './components/Inspector'
+import BottomBar from './components/BottomBar'
+import UpdateBanner from './components/UpdateBanner'
+import PreviewModal from './components/PreviewModal'
+import { CloseDialog, PowerDialog } from './components/Dialogs'
+import { api, toJob } from './lib/api'
+import { connectEvents, useStore } from './lib/store'
+
+/** Re-runs the backend planner whenever an item's settings change. */
+function useAnalysis() {
+  const items = useStore((s) => s.items)
+  const outputDir = useStore((s) => s.settings.outputDir)
+  const replace = useStore((s) => s.settings.replaceOriginal)
+  useEffect(() => {
+    const timer = setTimeout(async () => {
+      for (const item of useStore.getState().items) {
+        if (item.analysis || item.analysisError || item.status !== 'idle') continue
+        const stale = () => {
+          const now = useStore.getState().items.find((i) => i.id === item.id)
+          return !now || now.preset !== item.preset || now.clips !== item.clips || now.subtitles !== item.subtitles || now.audioTracks !== item.audioTracks
+        }
+        try {
+          const analysis = await api.analyzeJob(toJob(item, outputDir, replace))
+          if (!stale()) useStore.getState().update(item.id, { analysis })
+        } catch (e) {
+          if (!stale()) useStore.getState().update(item.id, { analysisError: String(e) })
+        }
+      }
+    }, 150)
+    return () => clearTimeout(timer)
+  }, [items, outputDir, replace])
+}
+
+export default function App() {
+  const [dragging, setDragging] = useState(false)
+  useAnalysis()
+
+  useEffect(() => {
+    const off = connectEvents()
+    const { settings, set } = useStore.getState()
+    api.detectEncoders().then((caps) => set({ caps })).catch((e) => set({ error: String(e) }))
+    if (settings.watchFolder) api.watch(settings.watchFolder).catch((e) => set({ error: String(e) }))
+    const drop = getCurrentWebview().onDragDropEvent(({ payload }) => {
+      if (payload.type === 'enter') setDragging(true)
+      if (payload.type === 'leave') setDragging(false)
+      if (payload.type === 'drop') {
+        setDragging(false)
+        void useStore.getState().addPaths(payload.paths)
+      }
+    })
+    return () => {
+      off()
+      void drop.then((f) => f())
+    }
+  }, [])
+
+  return (
+    <div className="ambient flex h-full flex-col gap-3 p-3 pt-0">
+      <TopBar />
+      <UpdateBanner />
+      <div className="flex min-h-0 flex-1 gap-3">
+        <Queue dragging={dragging} />
+        <Inspector />
+      </div>
+      <BottomBar />
+      <PreviewModal />
+      <CloseDialog />
+      <PowerDialog />
+    </div>
+  )
+}

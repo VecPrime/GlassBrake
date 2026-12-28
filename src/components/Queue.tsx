@@ -1,0 +1,165 @@
+import { AlertTriangle, CheckCircle2, Film, FolderOpen, FolderPlus, Layers, Loader2, Plus, Scissors, SplitSquareHorizontal, Upload, X } from 'lucide-react'
+import { api, pickFiles, pickFolder } from '../lib/api'
+import { bytes, change, time } from '../lib/format'
+import { presetName } from '../lib/presets'
+import { cancelOne, editable, useStore } from '../lib/store'
+import type { Bloat, QueueItem } from '../lib/types'
+
+const BADGE: Record<Bloat, { label: string; badge: string; glow: string }> = {
+  bloated: { label: 'Bloated', badge: 'bg-rose-500/20 text-rose-300', glow: 'shadow-[0_0_22px_rgb(244_63_94/0.2)] !border-rose-400/30' },
+  average: { label: 'Average', badge: 'bg-white/10 text-slate-300', glow: '' },
+  efficient: { label: 'Efficient', badge: 'bg-emerald-500/20 text-emerald-300', glow: '' },
+}
+
+function Card({ item }: { item: QueueItem }) {
+  const { update, remove, unmerge, set, items } = useStore()
+  const media = item.clips[0].media
+  const merged = item.clips.length > 1
+  const bloat = BADGE[media.bloat]
+  const source = item.clips.reduce((n, c) => n + c.media.sizeBytes, 0)
+  const output = item.result?.outputBytes ?? item.analysis?.estimatedBytes
+  const running = item.status === 'running'
+  const trimmed = item.clips.some((c) => c.trimStart !== null || c.trimEnd !== null)
+  const p = item.progress
+
+  const select = (additive: boolean) =>
+    useStore.setState({
+      items: items.map((i) =>
+        i.id === item.id ? { ...i, selected: additive || !i.selected || items.filter((x) => x.selected).length > 1 } : additive ? i : { ...i, selected: false }),
+    })
+
+  return (
+    <li
+      onClick={(e) => select(e.ctrlKey || e.metaKey || e.shiftKey)}
+      className={`glass spring group flex cursor-pointer gap-3 rounded-2xl p-2.5 ${bloat.glow} ${item.selected ? '!border-sky-400/70 !bg-sky-400/10' : ''}`}
+    >
+      <input type="checkbox" aria-label="Include in queue" className="self-center" checked={item.included} disabled={!editable(item)}
+        onClick={(e) => e.stopPropagation()} onChange={(e) => update(item.id, { included: e.target.checked })} />
+      <div className="flex h-[68px] w-28 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-black/40">
+        {item.thumb ? <img src={item.thumb} alt="" className="h-full w-full object-cover" /> : <Film className="size-5 text-slate-600" />}
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2">
+          <span className="truncate font-medium" title={item.clips.map((c) => c.media.path).join('\n')}>
+            {merged ? `${media.fileName} + ${item.clips.length - 1} more` : media.fileName}
+          </span>
+          {!merged && <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] ${bloat.badge}`} title={`${media.mbps.toFixed(1)} Mbps · ${media.mbPerMin.toFixed(0)} MB/min`}>{bloat.label}</span>}
+        </div>
+        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-400">
+          <span className="rounded-md bg-white/7 px-1.5">{media.width}×{media.height} · {Math.round(media.fps)} fps</span>
+          <span>{media.videoCodec}</span>
+          <span>{time(item.clips.reduce((n, c) => n + ((c.trimEnd ?? c.media.duration) - (c.trimStart ?? 0)), 0))}</span>
+          <span>{presetName(item.preset.id)}</span>
+          {trimmed && <Scissors className="size-3 text-sky-300" />}
+        </div>
+        <div className="mt-1 flex items-center gap-1.5">
+          <span>{bytes(source)}</span>
+          <span className="text-slate-500">→</span>
+          <span className="font-semibold">{output === undefined ? '…' : `${item.result ? '' : '~'}${bytes(output)}`}</span>
+          {output !== undefined && <span className={output < source ? 'text-emerald-400' : 'text-amber-300'}>{change(source, output)}</span>}
+        </div>
+
+        {running && (
+          <div className="mt-1.5">
+            <div className="h-1.5 overflow-hidden rounded-full bg-black/40">
+              <div className="shimmer h-full rounded-full bg-gradient-to-r from-sky-400 to-violet-500 transition-[width]" style={{ width: `${p?.percent ?? 0}%` }} />
+            </div>
+            <div className="mt-1 text-[11px] text-slate-400">
+              {p ? `${p.percent.toFixed(0)}% · ${p.fps.toFixed(0)} FPS · ${p.speed.toFixed(2)}x · ETA ${p.etaSeconds === null ? '—' : time(p.etaSeconds)}${p.totalPasses > 1 ? ` · pass ${p.currentPass}/${p.totalPasses}` : ''}` : 'Starting…'}
+            </div>
+          </div>
+        )}
+        {item.status === 'queued' && <p className="mt-1 text-sky-300">Waiting in queue</p>}
+        {item.status === 'cancelled' && <p className="mt-1 text-slate-400">Cancelled. The partial file was removed.</p>}
+        {item.status === 'done' && (
+          <p className="mt-1 flex items-center gap-1 text-emerald-400">
+            <CheckCircle2 className="size-3.5" /> Done{item.result?.replaced && ' · original moved to Recycle Bin'}
+            {item.result?.note && <span className="text-amber-300"> · {item.result.note}</span>}
+          </p>
+        )}
+        {(item.error || item.analysisError) && <p className="mt-1 whitespace-pre-wrap text-rose-300 select-text">{item.error ?? item.analysisError}</p>}
+        {editable(item) && item.analysis?.warnings.map((w) => (
+          <p key={w.code} className={`mt-1 flex items-start gap-1 ${w.blocking ? 'text-amber-300' : 'text-slate-400'}`}>
+            <AlertTriangle className="mt-0.5 size-3 shrink-0" />
+            <span>{w.message}</span>
+            {w.code === 'audio_incompatible' && (
+              <button className="btn !py-0.5" onClick={(e) => { e.stopPropagation(); update(item.id, { preset: { ...item.preset, audioMode: 'auto' }, analysis: undefined }) }}>
+                Re-encode audio only
+              </button>
+            )}
+          </p>
+        ))}
+      </div>
+
+      <div className="flex shrink-0 flex-col items-end justify-between gap-1" onClick={(e) => e.stopPropagation()}>
+        {running || item.status === 'queued' ? (
+          <button className="btn !p-1.5" title="Cancel" onClick={() => void cancelOne(item.id)}><X className="size-3.5" /></button>
+        ) : (
+          <button className="btn !p-1.5" title="Remove from list" onClick={() => remove(item.id)}><X className="size-3.5" /></button>
+        )}
+        <div className="flex gap-1">
+          {merged && editable(item) && <button className="btn !p-1.5" title="Split back into separate files" onClick={() => unmerge(item.id)}><Layers className="size-3.5" /></button>}
+          {!merged && <button className="btn !p-1.5" title="Preview" onClick={() => set({ previewId: item.id })}><SplitSquareHorizontal className="size-3.5" /></button>}
+          <button className="btn !p-1.5" title="Trim" disabled={!editable(item)} onClick={() => {
+            useStore.setState({ items: items.map((i) => ({ ...i, selected: i.id === item.id })) })
+            setTimeout(() => document.getElementById('trim')?.scrollIntoView({ behavior: 'smooth' }), 50)
+          }}><Scissors className="size-3.5" /></button>
+          <button className="btn !p-1.5" title="Reveal in Explorer" onClick={() => void api.reveal(item.result?.outputPath ?? media.path).catch((e) => set({ error: String(e) }))}>
+            <FolderOpen className="size-3.5" />
+          </button>
+        </div>
+      </div>
+    </li>
+  )
+}
+
+export default function Queue({ dragging }: { dragging: boolean }) {
+  const { items, loading, error, addPaths, merge, set } = useStore()
+  const addFiles = async () => addPaths(await pickFiles())
+  const addFolder = async () => {
+    const folder = await pickFolder()
+    if (folder) await addPaths([folder])
+  }
+  const selected = items.filter((i) => i.selected && editable(i)).length
+  const filtered = items.some((i) => !i.included)
+  const onlyBloated = () =>
+    useStore.setState({ items: items.map((i) => ({ ...i, included: i.clips.length === 1 && i.clips[0].media.bloat === 'bloated' })) })
+
+  return (
+    <main className={`flex min-w-0 flex-1 flex-col gap-2 rounded-2xl ${dragging ? 'ring-2 ring-sky-400/70' : ''}`}>
+      {error && (
+        <div className="flex items-start justify-between gap-2 rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-rose-200">
+          <span className="select-text">{error}</span>
+          <button aria-label="Dismiss" className="cursor-pointer" onClick={() => set({ error: null })}><X className="size-4" /></button>
+        </div>
+      )}
+      {items.length === 0 ? (
+        <div className={`glass spring flex flex-1 flex-col items-center justify-center rounded-2xl !border-dashed ${dragging ? 'scale-[1.01] !bg-sky-400/10' : ''}`}>
+          {loading ? <Loader2 className="size-10 animate-spin text-sky-400" /> : <Upload className="size-10 text-sky-400" />}
+          <p className="mt-4 text-lg font-medium">{loading ? 'Analyzing…' : 'Drop videos or folders to analyze & compress'}</p>
+          <p className="mt-1 text-slate-400">Nothing is changed until you press Start Queue.</p>
+          <div className="mt-5 flex gap-2">
+            <button className="btn btn-primary" onClick={() => void addFiles()}><Plus className="size-4" /> Add files</button>
+            <button className="btn" onClick={() => void addFolder()}><FolderPlus className="size-4" /> Add folder</button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <button className="btn" onClick={() => void addFiles()}><Plus className="size-3.5" /> Files</button>
+            <button className="btn" onClick={() => void addFolder()}><FolderPlus className="size-3.5" /> Folder</button>
+            {loading > 0 && <Loader2 className="size-4 animate-spin text-sky-400" />}
+            <div className="flex-1" />
+            <button className="btn" disabled={selected < 2} onClick={merge} title="Ctrl+click to select several"><Layers className="size-3.5" /> Merge Selected</button>
+            <button className="btn" onClick={onlyBloated}>Queue Only Bloated</button>
+            {filtered && <button className="btn" onClick={() => useStore.setState({ items: items.map((i) => ({ ...i, included: true })) })}>Include all</button>}
+            <button className="btn" onClick={() => useStore.setState({ items: items.filter((i) => i.status !== 'done') })}>Clear done</button>
+          </div>
+          <ul className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1">
+            {items.map((item) => <Card key={item.id} item={item} />)}
+          </ul>
+        </>
+      )}
+    </main>
+  )
+}

@@ -1,0 +1,194 @@
+pub mod encoders;
+pub mod ffmpeg_runner;
+pub mod ffprobe;
+pub mod models;
+pub mod plan;
+pub mod queue;
+mod system;
+mod updates;
+pub mod watcher;
+
+use models::*;
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+
+#[derive(Default)]
+pub struct AppState {
+    pub queue: queue::Queue,
+    pub probes: Arc<ffprobe::ProbeCache>,
+    caps: tokio::sync::OnceCell<HardwareCapabilities>,
+    watcher: Mutex<Option<notify::RecommendedWatcher>>,
+    update: updates::ReadyUpdate,
+}
+
+impl AppState {
+    pub async fn capabilities(&self, app: &AppHandle) -> Result<HardwareCapabilities, String> {
+        self.caps.get_or_try_init(|| encoders::detect(app)).await.cloned()
+    }
+}
+
+#[tauri::command]
+async fn probe_files(app: AppHandle, state: State<'_, AppState>, paths: Vec<String>) -> Result<Vec<MediaInfo>, String> {
+    let files = ffprobe::collect_videos(&paths);
+    Ok(ffprobe::probe_many(&app, state.probes.clone(), files).await)
+}
+
+#[tauri::command]
+async fn scan_folder(app: AppHandle, state: State<'_, AppState>, folder: String) -> Result<Vec<MediaInfo>, String> {
+    let files = ffprobe::collect_videos(&[folder]);
+    Ok(ffprobe::probe_many(&app, state.probes.clone(), files).await)
+}
+
+#[tauri::command]
+async fn detect_encoders(app: AppHandle, state: State<'_, AppState>) -> Result<HardwareCapabilities, String> {
+    state.capabilities(&app).await
+}
+
+#[tauri::command]
+async fn analyze_job(app: AppHandle, state: State<'_, AppState>, job: TranscodeJob) -> Result<JobAnalysis, String> {
+    let mut media = Vec::new();
+    for input in &job.inputs {
+        media.push(ffprobe::probe_one(&app, &state.probes, &input.path).await?);
+    }
+    let caps = state.capabilities(&app).await?;
+    let ctx = plan::PlanContext {
+        caps: &caps,
+        output: std::env::temp_dir().join("analyze-only"),
+        bitrate_scale: 1.0,
+        budget_duration: None,
+    };
+    let plan = plan::build_plan(&media, &job, &ctx)?;
+    Ok(JobAnalysis {
+        estimated_bytes: plan.estimated_bytes,
+        source_bytes: media.iter().map(|m| m.size_bytes).sum(),
+        duration: plan.duration,
+        encoder: plan.encoder,
+        warnings: plan.warnings,
+    })
+}
+
+#[tauri::command]
+async fn thumbnail(app: AppHandle, path: String, time: f64) -> Result<String, String> {
+    ffmpeg_runner::thumbnail(&app, &path, time).await
+}
+
+#[tauri::command]
+async fn start_queue(app: AppHandle, state: State<'_, AppState>, jobs: Vec<TranscodeJob>, concurrency: usize) -> Result<(), String> {
+    state.queue.add(jobs, concurrency)?;
+    queue::dispatch(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_concurrency(app: AppHandle, state: State<'_, AppState>, concurrency: usize) {
+    state.queue.set_concurrency(concurrency);
+    queue::dispatch(&app);
+}
+
+/// Pausing stops new jobs from starting; running encodes finish normally.
+#[tauri::command]
+fn set_paused(app: AppHandle, state: State<'_, AppState>, paused: bool) {
+    state.queue.set_paused(paused);
+    queue::dispatch(&app);
+}
+
+#[tauri::command]
+fn cancel_job(app: AppHandle, state: State<'_, AppState>, job_id: String) -> Result<(), String> {
+    let id = uuid::Uuid::parse_str(&job_id).map_err(|_| "Invalid job id")?;
+    state.queue.cancel(&app, id);
+    Ok(())
+}
+
+#[tauri::command]
+fn cancel_all(app: AppHandle, state: State<'_, AppState>) {
+    state.queue.cancel_all(&app);
+}
+
+#[tauri::command]
+async fn generate_preview(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: String,
+    preset: PresetConfig,
+    timestamp_sec: f64,
+) -> Result<PreviewResult, String> {
+    let media = ffprobe::probe_one(&app, &state.probes, &input).await?;
+    let caps = state.capabilities(&app).await?;
+    ffmpeg_runner::preview(&app, &state.queue.children, &caps, media, preset, timestamp_sec).await
+}
+
+#[tauri::command]
+fn toggle_watch_folder(app: AppHandle, state: State<'_, AppState>, config: Option<WatchFolderConfig>) -> Result<(), String> {
+    let mut slot = state.watcher.lock().unwrap();
+    *slot = None;
+    if let Some(config) = config {
+        *slot = Some(watcher::start(app.clone(), &config.folder)?);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn reveal_path(path: String) -> Result<(), String> {
+    system::reveal(&path)
+}
+
+#[tauri::command]
+fn power_action(action: String) -> Result<(), String> {
+    system::power(&action)
+}
+
+/// Downloads a newer release if there is one and returns its version.
+#[tauri::command]
+async fn check_update(app: AppHandle, state: State<'_, AppState>) -> Result<Option<String>, String> {
+    updates::prepare(&app, &state.update).await
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if state.queue.busy() {
+        return Err("Finish or cancel the running encodes first.".into());
+    }
+    updates::install(&app, &state.update).await
+}
+
+async fn stop_everything(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.queue.cancel_all(app);
+    // Give jobs a moment to kill FFmpeg and remove their partial files.
+    for _ in 0..50 {
+        if !state.queue.busy() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+#[tauri::command]
+async fn force_quit(app: AppHandle) {
+    stop_everything(&app).await;
+    app.exit(0);
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(AppState::default())
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.state::<AppState>().queue.busy() {
+                    api.prevent_close();
+                    let _ = window.emit("app:close-requested", ());
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            probe_files, scan_folder, detect_encoders, analyze_job, thumbnail, start_queue, set_concurrency,
+            set_paused, cancel_job, cancel_all, generate_preview, toggle_watch_folder, reveal_path,
+            power_action, force_quit, check_update, install_update
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running GlassBrake");
+}

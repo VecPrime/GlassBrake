@@ -1,0 +1,315 @@
+//! Running FFmpeg sidecars: progress parsing, cancellation, previews and thumbnails.
+use crate::{models::*, plan::*};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, Emitter};
+use tauri_plugin_shell::{
+    process::{CommandChild, CommandEvent},
+    ShellExt,
+};
+use uuid::Uuid;
+
+/// Live FFmpeg processes, keyed by job. The shell plugin already spawns sidecars
+/// with CREATE_NO_WINDOW on Windows, so no console windows flash up.
+pub type Children = Arc<Mutex<HashMap<Uuid, CommandChild>>>;
+
+#[derive(Debug)]
+pub enum RunError {
+    Cancelled,
+    Failed(String),
+}
+
+impl From<String> for RunError {
+    fn from(s: String) -> Self {
+        RunError::Failed(s)
+    }
+}
+
+pub fn kill_child(children: &Children, id: &Uuid) {
+    if let Some(child) = children.lock().unwrap().remove(id) {
+        let _ = child.kill();
+    }
+}
+
+#[derive(Default)]
+struct Progress {
+    out_time: f64,
+    fps: f64,
+    speed: f64,
+    size: u64,
+}
+
+impl Progress {
+    /// Feeds one `key=value` line; returns true when a block is complete.
+    fn feed(&mut self, line: &str) -> bool {
+        let Some((key, value)) = line.trim().split_once('=') else { return false };
+        let value = value.trim();
+        match key {
+            // Both are microseconds; "out_time_ms" is a long-standing FFmpeg misnomer.
+            "out_time_us" | "out_time_ms" => {
+                if let Ok(us) = value.parse::<f64>() {
+                    self.out_time = (us / 1e6).max(0.0);
+                }
+            }
+            "fps" => self.fps = value.parse().unwrap_or(self.fps),
+            "speed" => self.speed = value.trim_end_matches('x').parse().unwrap_or(self.speed),
+            "total_size" => self.size = value.parse().unwrap_or(self.size),
+            "progress" => return true,
+            _ => {}
+        }
+        false
+    }
+}
+
+pub struct JobRun<'a> {
+    pub app: &'a AppHandle,
+    pub children: &'a Children,
+    pub id: Uuid,
+    pub cancel: &'a AtomicBool,
+}
+
+impl JobRun<'_> {
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+
+    /// Runs every step of a plan inside `work_dir`, emitting throttled progress.
+    pub async fn execute(&self, plan: &Plan, work_dir: &Path) -> Result<(), RunError> {
+        for (name, content) in &plan.files {
+            std::fs::write(work_dir.join(name), content).map_err(|e| format!("Temp file: {e}"))?;
+        }
+        for step in &plan.steps {
+            self.run_step(step, plan, work_dir).await?;
+        }
+        Ok(())
+    }
+
+    async fn run_step(&self, step: &Step, plan: &Plan, work_dir: &Path) -> Result<(), RunError> {
+        if self.cancelled() {
+            return Err(RunError::Cancelled);
+        }
+        let (mut rx, child) = self
+            .app
+            .shell()
+            .sidecar("ffmpeg")
+            .map_err(|e| format!("ffmpeg sidecar missing: {e}"))?
+            .args(&step.args)
+            .current_dir(work_dir)
+            .spawn()
+            .map_err(|e| format!("Could not start ffmpeg: {e}"))?;
+        self.children.lock().unwrap().insert(self.id, child);
+        // A cancel that landed between the check above and the insert still takes effect.
+        if self.cancelled() {
+            kill_child(self.children, &self.id);
+        }
+
+        let mut progress = Progress::default();
+        let mut errors: VecDeque<String> = VecDeque::new();
+        let mut code = None;
+        let mut last_emit: Option<Instant> = None;
+        // Drain until Terminated so partial files are unlocked before anyone deletes them.
+        while let Some(event) = rx.recv().await {
+            match event {
+                CommandEvent::Stdout(line) => {
+                    if progress.feed(&String::from_utf8_lossy(&line))
+                        && step.pass > 0
+                        && last_emit.is_none_or(|t| t.elapsed() >= Duration::from_millis(200))
+                    {
+                        last_emit = Some(Instant::now());
+                        self.emit_progress(&progress, step.pass, plan);
+                    }
+                }
+                CommandEvent::Stderr(line) => {
+                    errors.push_back(String::from_utf8_lossy(&line).trim().to_string());
+                    if errors.len() > 12 {
+                        errors.pop_front();
+                    }
+                }
+                CommandEvent::Error(message) => errors.push_back(message),
+                CommandEvent::Terminated(status) => code = status.code,
+                _ => {}
+            }
+        }
+        self.children.lock().unwrap().remove(&self.id);
+        if self.cancelled() {
+            return Err(RunError::Cancelled);
+        }
+        if code != Some(0) {
+            let tail: Vec<_> = errors.into_iter().filter(|l| !l.is_empty()).collect();
+            let tail = tail[tail.len().saturating_sub(5)..].join("\n");
+            return Err(RunError::Failed(if tail.is_empty() { format!("ffmpeg exited with {code:?}") } else { tail }));
+        }
+        Ok(())
+    }
+
+    fn emit_progress(&self, p: &Progress, pass: u8, plan: &Plan) {
+        let fraction = (p.out_time / plan.duration).clamp(0.0, 1.0);
+        let done = (f64::from(pass - 1) + fraction) / f64::from(plan.passes);
+        let remaining = (1.0 - fraction + f64::from(plan.passes - pass)) * plan.duration;
+        let _ = self.app.emit(
+            "job:progress",
+            ProgressEvent {
+                job_id: self.id.to_string(),
+                percent: (done * 100.0).min(99.5),
+                fps: p.fps,
+                speed: p.speed,
+                eta_seconds: (p.speed > 0.0).then(|| remaining / p.speed),
+                output_bytes: p.size,
+                current_pass: pass,
+                total_passes: plan.passes,
+            },
+        );
+    }
+}
+
+/// A scratch directory that is removed when dropped.
+pub struct WorkDir(pub PathBuf);
+
+impl WorkDir {
+    pub fn new() -> Result<Self, String> {
+        let path = std::env::temp_dir().join("glassbrake").join(Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&path).map_err(|e| format!("Temp folder: {e}"))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for WorkDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn data_url(path: &Path, mime: &str) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+}
+
+async fn extract_frame(app: &AppHandle, input: &str, time: f64, filter: &str, out: &Path) -> Result<(), String> {
+    let mut args = vec!["-hide_banner".into(), "-nostdin".into(), "-y".into(), "-loglevel".into(), "error".into()];
+    args.extend(["-ss".into(), format!("{time:.3}"), "-i".into(), input.to_string(), "-frames:v".into(), "1".into()]);
+    args.extend(["-vf".into(), filter.to_string(), "-q:v".into(), "3".into(), out.to_string_lossy().into_owned()]);
+    let result = app
+        .shell()
+        .sidecar("ffmpeg")
+        .map_err(|e| e.to_string())?
+        .args(args)
+        .output()
+        .await
+        .map_err(|e| e.to_string())?;
+    if result.status.success() && out.exists() {
+        Ok(())
+    } else {
+        Err(format!("Frame extraction failed: {}", String::from_utf8_lossy(&result.stderr).trim()))
+    }
+}
+
+pub async fn thumbnail(app: &AppHandle, path: &str, time: f64) -> Result<String, String> {
+    let dir = WorkDir::new()?;
+    let out = dir.0.join("thumb.jpg");
+    extract_frame(app, path, time, "scale=240:-2", &out).await?;
+    data_url(&out, "image/jpeg")
+}
+
+/// Encodes a 5 second sample and returns matching frames from the source and the sample.
+pub async fn preview(
+    app: &AppHandle,
+    children: &Children,
+    caps: &HardwareCapabilities,
+    media: MediaInfo,
+    preset: PresetConfig,
+    timestamp: f64,
+) -> Result<PreviewResult, String> {
+    const SAMPLE: f64 = 5.0;
+    let start = (timestamp - SAMPLE / 2.0).clamp(0.0, (media.duration - SAMPLE).max(0.0));
+    let length = SAMPLE.min(media.duration - start);
+    let dir = WorkDir::new()?;
+    let sample = dir.0.join(format!("sample.{}", output_extension(&preset)));
+    let job = TranscodeJob {
+        id: Uuid::new_v4().to_string(),
+        inputs: vec![JobInput { path: media.path.clone(), trim_start: Some(start), trim_end: Some(start + length) }],
+        preset: preset.clone(),
+        audio_tracks: None,
+        subtitles: media.subtitles.iter().map(|s| (s.index, "off".to_string())).collect(),
+        output_dir: None,
+        replace_original: false,
+    };
+    let ctx = PlanContext { caps, output: sample.clone(), bitrate_scale: 1.0, budget_duration: Some(media.duration) };
+    let plan = build_plan(std::slice::from_ref(&media), &job, &ctx)?;
+    if let Some(w) = plan.blocking() {
+        return Err(w.message.clone());
+    }
+
+    let estimated_bytes = if preset.mode == Mode::Remux {
+        media.size_bytes
+    } else {
+        let cancel = AtomicBool::new(false);
+        let run = JobRun { app, children, id: Uuid::new_v4(), cancel: &cancel };
+        run.execute(&plan, &dir.0).await.map_err(|e| match e {
+            RunError::Failed(m) => m,
+            RunError::Cancelled => "Preview cancelled".into(),
+        })?;
+        match preset.mode {
+            Mode::Target => (preset.target_size_mb.unwrap_or(0.0) * MB * 0.95) as u64,
+            _ => {
+                let bytes = std::fs::metadata(&sample).map_err(|e| e.to_string())?.len();
+                (bytes as f64 * media.duration / length) as u64
+            }
+        }
+    };
+
+    // Show both sides at the same geometry, capped to keep the data URLs small.
+    let c = &preset.crop;
+    let mut source_filter = String::new();
+    if preset.mode != Mode::Remux && c.top + c.bottom + c.left + c.right > 0 {
+        source_filter = format!("crop=iw-{}:ih-{}:{}:{},", c.left + c.right, c.top + c.bottom, c.left, c.top);
+    }
+    let width = media.width.saturating_sub(if preset.mode == Mode::Remux { 0 } else { c.left + c.right }).min(1600) / 2 * 2;
+    let scale = format!("scale={width}:-2:flags=bicubic");
+    source_filter.push_str(&scale);
+
+    let mut frames = Vec::new();
+    for (i, fraction) in [0.15, 0.5, 0.85].into_iter().enumerate() {
+        let offset = length * fraction;
+        let original = dir.0.join(format!("o{i}.jpg"));
+        extract_frame(app, &media.path, start + offset, &source_filter, &original).await?;
+        let original = data_url(&original, "image/jpeg")?;
+        let compressed = if preset.mode == Mode::Remux {
+            original.clone()
+        } else {
+            let out = dir.0.join(format!("c{i}.jpg"));
+            extract_frame(app, &sample.to_string_lossy(), offset, &scale, &out).await?;
+            data_url(&out, "image/jpeg")?
+        };
+        frames.push(PreviewFrame { time: start + offset, original, compressed });
+    }
+    Ok(PreviewResult {
+        frames,
+        estimated_bytes,
+        source_bytes: media.size_bytes,
+        encoder: plan.encoder,
+        warnings: plan.warnings,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Progress;
+
+    #[test]
+    fn parses_progress_blocks() {
+        let mut p = Progress::default();
+        for line in ["fps=59.5", "total_size=1024", "out_time_us=2500000", "speed=1.98x", "speed=N/A"] {
+            assert!(!p.feed(line));
+        }
+        assert!(p.feed("progress=continue"));
+        assert_eq!((p.out_time, p.fps, p.speed, p.size), (2.5, 59.5, 1.98, 1024));
+    }
+}

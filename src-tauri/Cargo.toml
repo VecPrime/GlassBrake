@@ -1,0 +1,33 @@
+[package]
+name = "glassbrake"
+version = "0.2.0"
+description = "HandBrake-inspired video transcoder"
+edition = "2021"
+rust-version = "1.92"
+
+[lib]
+name = "glassbrake_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-shell = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy", "zip"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync", "time", "macros", "rt-multi-thread"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+# 5.4.2+ recycles via ITransferSource::RecycleItem and never falls back to permanent deletion.
+trash = "5.4.2"
+notify = "8"
+base64 = "0.22"
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true

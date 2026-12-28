@@ -1,0 +1,43 @@
+import { invoke } from '@tauri-apps/api/core'
+import { open } from '@tauri-apps/plugin-dialog'
+import type { Analysis, Capabilities, MediaInfo, PresetConfig, PreviewResult, QueueItem } from './types'
+
+export const toJob = (item: QueueItem, outputDir: string | null, replaceOriginal: boolean) => ({
+  id: item.id,
+  inputs: item.clips.map((c) => ({ path: c.media.path, trimStart: c.trimStart, trimEnd: c.trimEnd })),
+  preset: item.preset,
+  audioTracks: item.audioTracks,
+  subtitles: item.subtitles,
+  outputDir,
+  replaceOriginal,
+})
+type Job = ReturnType<typeof toJob>
+
+export const api = {
+  probeFiles: (paths: string[]) => invoke<MediaInfo[]>('probe_files', { paths }),
+  detectEncoders: () => invoke<Capabilities>('detect_encoders'),
+  analyzeJob: (job: Job) => invoke<Analysis>('analyze_job', { job }),
+  thumbnail: (path: string, time: number) => invoke<string>('thumbnail', { path, time }),
+  startQueue: (jobs: Job[], concurrency: number) => invoke<void>('start_queue', { jobs, concurrency }),
+  setConcurrency: (concurrency: number) => invoke<void>('set_concurrency', { concurrency }),
+  setPaused: (paused: boolean) => invoke<void>('set_paused', { paused }),
+  cancelJob: (jobId: string) => invoke<void>('cancel_job', { jobId }),
+  cancelAll: () => invoke<void>('cancel_all'),
+  preview: (input: string, preset: PresetConfig, timestampSec: number) =>
+    invoke<PreviewResult>('generate_preview', { input, preset, timestampSec }),
+  watch: (folder: string | null) => invoke<void>('toggle_watch_folder', { config: folder ? { folder } : null }),
+  reveal: (path: string) => invoke<void>('reveal_path', { path }),
+  power: (action: 'sleep' | 'shutdown') => invoke<void>('power_action', { action }),
+  checkUpdate: () => invoke<string | null>('check_update'),
+  installUpdate: () => invoke<void>('install_update'),
+  forceQuit: () => invoke<void>('force_quit'),
+}
+
+const EXTENSIONS = ['mp4', 'mkv', 'mov', 'avi', 'wmv', 'flv', 'webm', 'm4v', 'mpg', 'mpeg', 'ts', 'm2ts', 'mts', '3gp', 'vob', 'ogv']
+
+export async function pickFiles(): Promise<string[]> {
+  const picked = await open({ multiple: true, filters: [{ name: 'Video', extensions: EXTENSIONS }] })
+  return picked ?? []
+}
+
+export const pickFolder = () => open({ directory: true }) as Promise<string | null>
